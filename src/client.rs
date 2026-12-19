@@ -8,8 +8,8 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand};
 use muster::{
-    Attachment, MAX_FILE, Post, VERSION, decode, encode, file_digest, origin, private_dir,
-    signing_input,
+    Attachment, MAX_FILE, Post, VERSION, decode, encode, file_digest, private_dir, signing_input,
+    site_url,
 };
 use reqwest::{Client, RequestBuilder, Response, multipart::Form, redirect::Policy};
 use ring::{
@@ -223,7 +223,7 @@ async fn enroll(http: &Client, path: &Path, url: &str, label: &str) -> Result<Va
         !path.exists(),
         "Already enrolled; choose a new --home to add a different device"
     );
-    let server = origin(url)?;
+    let server = site_url(url)?;
     let mut file = NamedTempFile::new_in(path.parent().unwrap())?;
     let invite = if io::stdin().is_terminal() {
         rpassword::prompt_password("Invitation: ")?
@@ -258,7 +258,7 @@ impl Api {
     async fn connect(http: Client, path: &Path, key: Option<String>) -> Result<Self> {
         let id: Identity =
             serde_json::from_reader(fs::File::open(path).context("Run muster enroll first")?)?;
-        let server = origin(&id.server)?;
+        let server = site_url(&id.server)?;
         let base = format!("{server}/api/v1");
         let pair = Ed25519KeyPair::from_pkcs8(&decode(&id.private_key)?)
             .map_err(|_| anyhow::anyhow!("Invalid device identity"))?;

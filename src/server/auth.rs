@@ -216,7 +216,7 @@ pub async fn login(State(app): State<App>, Json(req): Json<Login>) -> Data {
                 .ok_or(AUTH)?;
             UnparsedPublicKey::new(&ED25519, decode(&key).map_err(|_| AUTH)?)
                 .verify(
-                    signing_input(&app.origin, device, &req.nonce).as_bytes(),
+                    signing_input(&app.site, device, &req.nonce).as_bytes(),
                     &decode(&req.signature).map_err(|_| AUTH)?,
                 )
                 .map_err(|_| AUTH)?;
@@ -334,16 +334,20 @@ pub async fn web_finish(State(app): State<App>, Json(req): Json<WebFinish>) -> R
             session(db, device, 43200)
         })
         .await?;
-    Ok(cookie(&token, app.origin.starts_with("https:")))
+    Ok(cookie(
+        &token,
+        app.origin.starts_with("https:"),
+        &app.cookie_path,
+    ))
 }
 
-fn cookie(token: &str, secure: bool) -> Response {
+fn cookie(token: &str, secure: bool, path: &str) -> Response {
     let flag = if secure { "; Secure" } else { "" };
     let age = if token.is_empty() { 0 } else { 43200 };
     (
         [(
             header::SET_COOKIE,
-            format!("muster={token}; Path=/; SameSite=Strict; Max-Age={age}; HttpOnly{flag}"),
+            format!("muster={token}; Path={path}; SameSite=Strict; Max-Age={age}; HttpOnly{flag}"),
         )],
         Json(json!({"ok":true})),
     )
@@ -358,5 +362,9 @@ pub async fn logout(State(app): State<App>, h: HeaderMap) -> Result<Response> {
             Ok(())
         })
         .await?;
-    Ok(cookie("", app.origin.starts_with("https:")))
+    Ok(cookie(
+        "",
+        app.origin.starts_with("https:"),
+        &app.cookie_path,
+    ))
 }

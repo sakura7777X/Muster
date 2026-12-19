@@ -85,7 +85,7 @@ export function Card({
               <a
                 className="icon"
                 aria-label="下载附件"
-                href={`/api/v1/files/${m.id}`}
+                href={`./api/v1/files/${m.id}`}
                 download={file.name}
               >
                 <Download />

@@ -9,20 +9,28 @@ use url::Url;
 pub const MAX_FILE: u64 = 100 * 1024 * 1024;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-pub fn origin(input: &str) -> Result<String> {
+/// Canonical external URL without a trailing slash, also bound to device logins.
+pub fn site_url(input: &str) -> Result<String> {
     let url = Url::parse(input)?;
+    let prefix = url.path().strip_suffix('/').unwrap_or(url.path());
+    let slug = prefix.strip_prefix('/').unwrap_or(prefix);
     ensure!(
         url.domain().is_some()
             && (url.scheme() == "https"
                 || (url.scheme() == "http" && url.domain() == Some("localhost")))
             && url.username().is_empty()
             && url.password().is_none()
-            && url.path() == "/"
+            && (prefix.is_empty()
+                || (!slug.is_empty()
+                    && slug.len() <= 64
+                    && slug
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))))
             && url.query().is_none()
             && url.fragment().is_none(),
-        "Use an HTTPS origin, or http://localhost:PORT for local development"
+        "Use HTTPS (or http://localhost:PORT for development) with an optional /mount path"
     );
-    Ok(url.origin().ascii_serialization())
+    Ok(format!("{}{prefix}", url.origin().ascii_serialization()))
 }
 
 pub fn private_dir(path: &Path) -> Result<()> {
@@ -71,8 +79,8 @@ pub fn file_digest(path: &Path) -> std::io::Result<String> {
     Ok(hex::encode(sha.finalize()))
 }
 
-pub fn signing_input(origin: &str, device: i64, nonce: &str) -> String {
-    format!("Muster device login v1\n{origin}\n{device}\n{nonce}")
+pub fn signing_input(site: &str, device: i64, nonce: &str) -> String {
+    format!("Muster device login v1\n{site}\n{device}\n{nonce}")
 }
 
 #[derive(Serialize, Deserialize, Debug)]

@@ -95,7 +95,7 @@ export async function api<T>(
   signal?: AbortSignal,
 ): Promise<T> {
   const multipart = body instanceof FormData;
-  const res = await fetch("/api/v1/" + route, {
+  const res = await fetch("./api/v1/" + route, {
     signal,
     method: body ? "POST" : "GET",
     cache: "no-store",

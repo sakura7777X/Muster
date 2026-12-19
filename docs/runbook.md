@@ -1,4 +1,4 @@
-# Muster 0.1.0-alpha.1 · 试用手册
+# Muster 0.1.0-alpha.2 · 试用手册
 
 这是可以运行的第一版，不是五端正式版。先用三个测试成员和非敏感资料试用。普通成员必须可信。**所有协作消息（包括私信）均可由工作区主人查阅**，但「我的文件」不进入查阅，附件只对所属空间的参与者开放。服务端并非端到端加密，VPS 运维和备份持有人能接触数据。
 
@@ -88,6 +88,22 @@ muster done 1 --rev 2 --text "安装通过" --file report.txt
 2. 使用该账号执行 `muster-server --data /var/lib/muster init Sakura`。修改 [systemd 模板](../deploy/muster.service) 与 [Caddy 站点示例](../deploy/Caddyfile) 的域名，检查与现有站点无冲突。Muster 只监听 `127.0.0.1:8787`。`MUSTER_ORIGIN` 必须精确匹配公网 HTTPS 来源（含非标准端口）。反向代理保留 Origin，不缓存私有响应。不要记录正文、邀请、Cookie 或认证头。
 3. 启动服务并验证 `GET /api/v1/health`、通行密钥、上传限制、实际链路。公网试用前在入口配好访问范围和限速；当前挑战缓存有总量与时限，但未实现完整的来源限速、冷却和告警策略。未经验证不接收敏感资料。
 4. 设备丢失用 `muster-server devices` 找 ID，再 `muster-server revoke 设备ID`。`disable 成员名` 停用整个成员；`recover 成员名` 废止该成员的所有旧设备与邀请，恢复成员并签发新邀请。所有操作均在服务器本地，使用正确的 `--data`。
+
+### 复用已有 HTTPS 站点
+
+优先使用独立域名。若站点下所有应用都由同一可信方维护，可将 `MUSTER_ORIGIN` 和 CLI 的 `--server` 同时设为 `https://example.com/muster`，支持一个由字母、数字、下划线和连字符组成的路径段。Web 用 `https://example.com/muster/`，不带尾斜杠会自动跳转。在已有 Caddy 站点的兜底路由之前加入以下块。**保留路径**，不要用 `handle_path` 或重写其他应用的 `/api`：
+
+```caddyfile
+@muster path /muster /muster/*
+handle @muster {
+    request_body {
+        max_size 106MB
+    }
+    reverse_proxy 127.0.0.1:8787
+}
+```
+
+先备份配置，使用该站点的环境变量运行 `caddy validate`，再平滑重载。核对原首页和 `/muster/api/v1/health`。会话 Cookie 路径限制在 `/muster/`，但路径**不是浏览器安全隔离边界**，同源的页面和服务工作线程仍需可信。以后更换域名或路径需重新配置客户端；回退时只撤回该路由和新服务，不覆盖数据目录。
 
 ## 5. 备份、恢复、回退
 

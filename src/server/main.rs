@@ -15,12 +15,12 @@ use axum::{
     extract::{DefaultBodyLimit, Request, State},
     http::{HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
-    response::{IntoResponse, Response},
+    response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
 use clap::{Parser, Subcommand};
 use db::Db;
-use muster::{MAX_FILE, VERSION, origin};
+use muster::{MAX_FILE, VERSION, site_url};
 use serde_json::json;
 use tokio::sync::Semaphore;
 use tower_http::services::ServeDir;
@@ -71,6 +71,7 @@ enum Command {
         snapshot: PathBuf,
     },
     Serve {
+        /// External HTTPS URL, optionally with a single mount path (e.g. /muster).
         #[arg(long, env = "MUSTER_ORIGIN", default_value = "http://localhost:8787")]
         origin: String,
         #[arg(long, default_value_t = 8787)]
@@ -87,6 +88,8 @@ struct App {
     db: Db,
     root: PathBuf,
     origin: String,
+    site: String,
+    cookie_path: String,
     webauthn: Arc<Webauthn>,
     challenges: Arc<Mutex<auth::Challenges>>,
     uploads: Arc<Semaphore>,
@@ -137,8 +140,12 @@ async fn main() -> Result<()> {
     else {
         return admin::execute(&data, command);
     };
-    let origin = origin(&site)?;
-    let url = Url::parse(&origin)?;
+    let site = site_url(&site)?;
+    let mut url = Url::parse(&site)?;
+    let prefix = url.path().trim_end_matches('/').to_owned();
+    // WebAuthn checks the browser origin; device signatures also include the mount.
+    url.set_path("/");
+    let origin = url.origin().ascii_serialization();
     ensure!(
         web.join("index.html").is_file(),
         "Build web/ first or set --web"
@@ -161,7 +168,9 @@ async fn main() -> Result<()> {
     let app = App {
         db: Db(Arc::new(Mutex::new(conn))),
         root: data,
-        origin: origin.clone(),
+        origin,
+        site: site.clone(),
+        cookie_path: format!("{prefix}/"),
         webauthn: Arc::new(
             WebauthnBuilder::new(url.domain().unwrap(), &url)?
                 .rp_name("Muster")
@@ -197,8 +206,17 @@ async fn main() -> Result<()> {
         .fallback_service(ServeDir::new(web))
         .layer(middleware::from_fn_with_state(app.clone(), protect))
         .with_state(app);
+    let router = if prefix.is_empty() {
+        router
+    } else {
+        let mount = format!("{prefix}/");
+        let redirect = Redirect::permanent(&mount);
+        Router::new()
+            .route(&prefix, get(async move || redirect))
+            .nest_service(&mount, router)
+    };
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
-    eprintln!("Muster {VERSION} | {origin} -> {}", listener.local_addr()?);
+    eprintln!("Muster {VERSION} | {site} -> {}", listener.local_addr()?);
     axum::serve(listener, router).await?;
     Ok(())
 }

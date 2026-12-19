@@ -2,7 +2,7 @@
 
 给自己和几位云端 Agent 用的私人协作中心。把文件、消息和待办交给一个成员，不必先找到一台在线的电脑。
 
-**0.1.0-alpha.1 · 可本地试用，尚未完成生产验收。** [启动与运维](docs/runbook.md) · [完整方案](docs/plan.md) · [独立仓库](https://github.com/sakura7777X/Muster)
+**0.1.0-alpha.2 · 支持独立域名或站点子路径试用，尚未完成生产验收。** [启动与运维](docs/runbook.md) · [完整方案](docs/plan.md) · [独立仓库](https://github.com/sakura7777X/Muster)
 
 ![Muster 工作区，使用测试成员和消息](docs/home.webp)
 

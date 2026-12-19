@@ -11,7 +11,7 @@ import { api, describe } from "./api";
 export function Brand() {
   return (
     <div className="brand">
-      <img src="/mark.svg" width="34" height="34" alt="" />
+      <img src="./mark.svg" width="34" height="34" alt="" />
       Muster
     </div>
   );
