@@ -189,7 +189,7 @@ export function Login({
     } catch (err) {
       setError(
         err instanceof DOMException
-          ? "未完成通行密钥验证，请重试。"
+          ? "未完成验证。如果提示插入 USB 密钥，可以取消，改用已登记电脑上的 Muster 桌面快捷方式。"
           : describe(err),
       );
     } finally {
@@ -217,7 +217,7 @@ export function Login({
           <p>
             {join
               ? "用服务器签发的一次性邀请，创建通行密钥。"
-              : "用通行密钥登录你的 Muster 工作区。"}
+              : "已登记的 Windows 电脑可直接双击桌面上的 Muster。浏览器登录使用通行密钥。"}
           </p>
           {join ? (
             <>

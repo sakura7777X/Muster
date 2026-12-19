@@ -8,6 +8,8 @@ use std::{
     time::Duration,
 };
 
+use muster::{Identity, desktop_input};
+use reqwest::{Client, redirect::Policy};
 use serde_json::Value;
 
 const SERVER: &str = env!("CARGO_BIN_EXE_muster-server");
@@ -126,6 +128,76 @@ impl Site {
 impl Drop for Site {
     fn drop(&mut self) {
         self.stop()
+    }
+}
+
+#[tokio::test]
+async fn desktop_login_follows_the_registered_device() {
+    let mut site = Site::new();
+    let code = site.admin(&["init", "owner"]);
+    site.start();
+    success(site.enroll("pc", &code));
+    let identity: Identity =
+        serde_json::from_slice(&fs::read(site.root.path().join("pc/identity.json")).unwrap())
+            .unwrap();
+    let client = Client::builder()
+        .no_proxy()
+        .redirect(Policy::none())
+        .build()
+        .unwrap();
+    let base = format!("{}/api/v1", site.url());
+    let open = |auth: &str| {
+        client
+            .get(format!("{base}/desktop/open"))
+            .header("authorization", auth)
+            .send()
+    };
+    for revoke in [false, true] {
+        let challenge: Value = client
+            .post(format!("{base}/challenge"))
+            .json(&serde_json::json!({"device":identity.device}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let nonce = challenge["nonce"].as_str().unwrap();
+        let proof = identity
+            .sign(&desktop_input(&site.url(), identity.device, nonce))
+            .unwrap();
+        let header = format!("Muster {nonce}.{proof}");
+        let first = open(&header).await.unwrap();
+        assert_eq!(first.status(), 303);
+        assert_eq!(open(&header).await.unwrap().status(), 401);
+        let cookie = first.headers()["set-cookie"]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
+        let me = || {
+            client
+                .get(format!("{base}/me"))
+                .header("cookie", cookie)
+                .send()
+        };
+        let info: Value = me().await.unwrap().json().await.unwrap();
+        assert_eq!(info["device"], identity.device);
+        assert_eq!(info["devices"].as_array().unwrap().len(), 1);
+        if revoke {
+            site.admin(&["revoke", &identity.device.to_string()]);
+        } else {
+            let logout = client
+                .post(format!("{base}/logout"))
+                .header("origin", site.url())
+                .header("cookie", cookie)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(logout.status(), 200);
+        }
+        assert_eq!(me().await.unwrap().status(), 401);
     }
 }
 

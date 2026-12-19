@@ -1,6 +1,6 @@
 [package]
 name = "muster"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 edition = "2024"
 publish = false
 
@@ -11,6 +11,19 @@ path = "src/server/main.rs"
 [[bin]]
 name = "muster"
 path = "src/client.rs"
+
+[[bin]]
+name = "muster-desktop"
+path = "src/desktop.rs"
+required-features = ["desktop"]
+
+[features]
+desktop = ["dep:tao", "dep:wry", "dep:windows-sys"]
+
+[target.'cfg(windows)'.dependencies]
+tao = { version = "0.38", optional = true }
+wry = { version = "0.58", optional = true }
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"], optional = true }
 
 [dependencies]
 anyhow = "1"

@@ -2,6 +2,7 @@ use std::{fs, io::Read, path::Path};
 
 use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use ring::signature::Ed25519KeyPair;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use url::Url;
@@ -81,6 +82,25 @@ pub fn file_digest(path: &Path) -> std::io::Result<String> {
 
 pub fn signing_input(site: &str, device: i64, nonce: &str) -> String {
     format!("Muster device login v1\n{site}\n{device}\n{nonce}")
+}
+
+pub fn desktop_input(site: &str, device: i64, nonce: &str) -> String {
+    format!("Muster desktop login v1\n{site}\n{device}\n{nonce}")
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Identity {
+    pub server: String,
+    pub device: i64,
+    pub private_key: String,
+}
+
+impl Identity {
+    pub fn sign(&self, input: &str) -> Result<String> {
+        let key = Ed25519KeyPair::from_pkcs8(&decode(&self.private_key)?)
+            .map_err(|_| anyhow::anyhow!("Invalid device identity"))?;
+        Ok(encode(key.sign(input.as_bytes())))
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug)]

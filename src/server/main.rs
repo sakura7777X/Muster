@@ -186,6 +186,7 @@ async fn main() -> Result<()> {
         .route("/enroll", post(auth::enroll))
         .route("/challenge", post(auth::challenge))
         .route("/session", post(auth::login))
+        .route("/desktop/open", get(auth::desktop_open))
         .route("/web/start", post(auth::web_start))
         .route("/web/finish", post(auth::web_finish))
         .route("/logout", post(auth::logout))

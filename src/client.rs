@@ -8,7 +8,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand};
 use muster::{
-    Attachment, MAX_FILE, Post, VERSION, decode, encode, file_digest, private_dir, signing_input,
+    Attachment, Identity, MAX_FILE, Post, VERSION, encode, file_digest, private_dir, signing_input,
     site_url,
 };
 use reqwest::{Client, RequestBuilder, Response, multipart::Form, redirect::Policy};
@@ -16,7 +16,6 @@ use ring::{
     rand::SystemRandom,
     signature::{Ed25519KeyPair, KeyPair},
 };
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
@@ -176,13 +175,6 @@ struct Content {
     file: Option<PathBuf>,
 }
 
-#[derive(Serialize, Deserialize)]
-struct Identity {
-    server: String,
-    device: i64,
-    private_key: String,
-}
-
 struct Api {
     http: Client,
     base: String,
@@ -260,18 +252,16 @@ impl Api {
             serde_json::from_reader(fs::File::open(path).context("Run muster enroll first")?)?;
         let server = site_url(&id.server)?;
         let base = format!("{server}/api/v1");
-        let pair = Ed25519KeyPair::from_pkcs8(&decode(&id.private_key)?)
-            .map_err(|_| anyhow::anyhow!("Invalid device identity"))?;
         let c = request(
             http.post(format!("{base}/challenge"))
                 .json(&json!({"device":id.device})),
         )
         .await?;
         let nonce = text(&c, "nonce")?;
-        let sig = pair.sign(signing_input(&server, id.device, nonce).as_bytes());
+        let sig = id.sign(&signing_input(&server, id.device, nonce))?;
         let login = request(
             http.post(format!("{base}/session"))
-                .json(&json!({"nonce":nonce,"signature":encode(sig),"version":VERSION})),
+                .json(&json!({"nonce":nonce,"signature":sig,"version":VERSION})),
         )
         .await?;
         Ok(Self {

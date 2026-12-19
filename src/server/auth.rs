@@ -4,9 +4,9 @@ use axum::{
     Json,
     extract::State,
     http::{HeaderMap, header},
-    response::{IntoResponse, Response},
+    response::{IntoResponse, Redirect, Response},
 };
-use muster::{VERSION, decode, digest, encode, signing_input};
+use muster::{VERSION, decode, desktop_input, digest, encode, signing_input};
 use ring::signature::{ED25519, UnparsedPublicKey};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
@@ -40,7 +40,13 @@ pub fn actor(db: &Connection, h: &HeaderMap) -> Result<Actor> {
             "web",
         )
     };
-    let hash = digest(token.ok_or(AUTH)?);
+    // Desktop cookies are tied to CLI devices, but never accepted as bearer tokens.
+    let token = token.ok_or(AUTH)?;
+    let (hash, kind) = if kind == "web" && token.starts_with("desktop.") {
+        (format!("desktop:{}", digest(token)), "cli")
+    } else {
+        (digest(token), kind)
+    };
     let (name,device,owner)=db.query_row(
         "SELECT m.name,d.id,m.owner FROM sessions s JOIN devices d ON s.device=d.id JOIN members m ON m.name=d.member
          WHERE s.hash=? AND d.kind=? AND s.expires>unixepoch() AND s.seen>unixepoch()-1800 AND d.active=1 AND m.enabled=1",
@@ -61,15 +67,34 @@ pub fn actor(db: &Connection, h: &HeaderMap) -> Result<Actor> {
     })
 }
 
-fn session(db: &Connection, device: i64, ttl: i64) -> Result<String> {
-    let token = secret();
+enum Channel {
+    Cli,
+    Web,
+    Desktop,
+}
+
+fn session(db: &Connection, device: i64, channel: Channel) -> Result<String> {
+    let ttl = if matches!(channel, Channel::Cli) {
+        900
+    } else {
+        43200
+    };
+    let (token, hash) = if matches!(channel, Channel::Desktop) {
+        let token = format!("desktop.{}", secret());
+        let hash = format!("desktop:{}", digest(&token));
+        (token, hash)
+    } else {
+        let token = secret();
+        let hash = digest(&token);
+        (token, hash)
+    };
     db.execute(
         "DELETE FROM sessions WHERE expires<=unixepoch() OR seen<=unixepoch()-1800",
         [],
     )?;
     db.execute(
         "INSERT INTO sessions(hash,device,expires) VALUES(?,?,unixepoch()+?)",
-        params![digest(&token), device, ttl],
+        params![hash, device, ttl],
     )?;
     db.execute("UPDATE devices SET seen=unixepoch() WHERE id=?", [device])?;
     Ok(token)
@@ -173,7 +198,12 @@ impl App {
             .0
             .remove(nonce)
             .ok_or(AUTH)?;
-        if at.elapsed().as_secs() >= 180 {
+        let ttl = if matches!(state, Pending::Device(_)) {
+            60
+        } else {
+            180
+        };
+        if at.elapsed().as_secs() >= ttl {
             return Err(AUTH);
         }
         Ok(state)
@@ -205,26 +235,70 @@ pub async fn login(State(app): State<App>, Json(req): Json<Login>) -> Data {
     }
     app.db
         .run(move |db| {
-            let key: String = db
-                .query_row(
-                    "SELECT credential FROM devices JOIN members ON name=member
-            WHERE devices.id=? AND devices.kind='cli' AND devices.active=1 AND members.enabled=1",
-                    [device],
-                    |r| r.get(0),
-                )
-                .optional()?
-                .ok_or(AUTH)?;
-            UnparsedPublicKey::new(&ED25519, decode(&key).map_err(|_| AUTH)?)
-                .verify(
-                    signing_input(&app.site, device, &req.nonce).as_bytes(),
-                    &decode(&req.signature).map_err(|_| AUTH)?,
-                )
-                .map_err(|_| AUTH)?;
+            verify_device(
+                db,
+                device,
+                &signing_input(&app.site, device, &req.nonce),
+                &req.signature,
+            )?;
             db.execute(
                 "UPDATE devices SET version=? WHERE id=?",
                 params![req.version, device],
             )?;
-            Ok(Json(json!({"token":session(db,device,900)?})))
+            Ok(Json(json!({"token":session(db,device,Channel::Cli)?})))
+        })
+        .await
+}
+
+fn verify_device(db: &Connection, device: i64, input: &str, signature: &str) -> Result<()> {
+    let key: String = db
+        .query_row(
+            "SELECT credential FROM devices JOIN members ON name=member
+            WHERE devices.id=? AND devices.kind='cli' AND devices.active=1 AND members.enabled=1",
+            [device],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or(AUTH)?;
+    UnparsedPublicKey::new(&ED25519, decode(&key).map_err(|_| AUTH)?)
+        .verify(input.as_bytes(), &decode(signature).map_err(|_| AUTH)?)
+        .map_err(|_| AUTH)
+}
+
+pub async fn desktop_open(State(app): State<App>, headers: HeaderMap) -> Response {
+    match desktop_session(&app, &headers).await {
+        Ok(token) => {
+            let mut response = Redirect::to(&app.cookie_path).into_response();
+            response
+                .headers_mut()
+                .insert(header::SET_COOKIE, cookie_value(&token, &app));
+            response
+        }
+        Err(error) => (
+            error.0,
+            "无法验证这台电脑。请关闭窗口后重新打开；如果设备已被撤销，请重新登记。",
+        )
+            .into_response(),
+    }
+}
+
+async fn desktop_session(app: &App, headers: &HeaderMap) -> Result<String> {
+    let (nonce, signature) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| h.strip_prefix("Muster "))
+        .and_then(|h| h.split_once('.'))
+        .ok_or(AUTH)?;
+    let Pending::Device(device) = app.consume(nonce)? else {
+        return Err(AUTH);
+    };
+    let input = desktop_input(&app.site, device, nonce);
+    let signature = signature.to_owned();
+    app.db
+        .run(move |db| {
+            verify_device(db, device, &input, &signature)?;
+            audit(db, "device", "desktop_login", device)?;
+            session(db, device, Channel::Desktop)
         })
         .await
 }
@@ -287,14 +361,14 @@ pub struct WebFinish {
 }
 pub async fn web_finish(State(app): State<App>, Json(req): Json<WebFinish>) -> Result<Response> {
     let pending = app.consume(&req.nonce)?;
+    let webauthn = app.webauthn.clone();
     let token = app
         .db
         .run(move |db| {
             let device = match pending {
                 Pending::Register(hash, label, state) => {
                     let cred = serde_json::from_value(req.credential)?;
-                    let key = app
-                        .webauthn
+                    let key = webauthn
                         .finish_passkey_registration(&cred, &state)
                         .map_err(|_| AUTH)?;
                     register(
@@ -308,8 +382,7 @@ pub async fn web_finish(State(app): State<App>, Json(req): Json<WebFinish>) -> R
                 }
                 Pending::Login(name, state) => {
                     let cred = serde_json::from_value(req.credential)?;
-                    let res = app
-                        .webauthn
+                    let res = webauthn
                         .finish_passkey_authentication(&cred, &state)
                         .map_err(|_| AUTH)?;
                     let (id, data): (i64, String) = db
@@ -331,24 +404,28 @@ pub async fn web_finish(State(app): State<App>, Json(req): Json<WebFinish>) -> R
                 }
                 Pending::Device(_) => return Err(AUTH),
             };
-            session(db, device, 43200)
+            session(db, device, Channel::Web)
         })
         .await?;
-    Ok(cookie(
-        &token,
-        app.origin.starts_with("https:"),
-        &app.cookie_path,
-    ))
+    Ok(cookie(&token, &app))
 }
 
-fn cookie(token: &str, secure: bool, path: &str) -> Response {
-    let flag = if secure { "; Secure" } else { "" };
+fn cookie_value(token: &str, app: &App) -> axum::http::HeaderValue {
+    let path = &app.cookie_path;
+    let flag = if app.origin.starts_with("https:") {
+        "; Secure"
+    } else {
+        ""
+    };
     let age = if token.is_empty() { 0 } else { 43200 };
+    format!("muster={token}; Path={path}; SameSite=Strict; Max-Age={age}; HttpOnly{flag}")
+        .parse()
+        .expect("validated cookie path")
+}
+
+fn cookie(token: &str, app: &App) -> Response {
     (
-        [(
-            header::SET_COOKIE,
-            format!("muster={token}; Path={path}; SameSite=Strict; Max-Age={age}; HttpOnly{flag}"),
-        )],
+        [(header::SET_COOKIE, cookie_value(token, app))],
         Json(json!({"ok":true})),
     )
         .into_response()
@@ -362,9 +439,5 @@ pub async fn logout(State(app): State<App>, h: HeaderMap) -> Result<Response> {
             Ok(())
         })
         .await?;
-    Ok(cookie(
-        "",
-        app.origin.starts_with("https:"),
-        &app.cookie_path,
-    ))
+    Ok(cookie("", &app))
 }

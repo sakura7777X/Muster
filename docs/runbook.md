@@ -1,4 +1,6 @@
-# Muster 0.1.0-alpha.2 · 试用手册
+# Muster 0.1.0-alpha.3 · 试用手册
+
+**Windows 桌面版**：已经用 CLI 登记过的个人电脑可双击 `muster-desktop.exe`，无需浏览器邀请或 USB 安全密钥。它使用本机已登记的设备身份，在独立 WebView2 窗口中打开同一工作区。桌面身份与 CLI 一同吊销。退出只结束当次会话，再次启动仍可用本机身份登录；请锁好 Windows 账户。普通浏览器仍需通行密钥。构建：在 Windows 执行 `cargo build --release --locked --features desktop --bin muster-desktop`，服务端至少为 alpha.3。
 
 这是可以运行的第一版，不是五端正式版。先用三个测试成员和非敏感资料试用。普通成员必须可信。**所有协作消息（包括私信）均可由工作区主人查阅**，但「我的文件」不进入查阅，附件只对所属空间的参与者开放。服务端并非端到端加密，VPS 运维和备份持有人能接触数据。
 
