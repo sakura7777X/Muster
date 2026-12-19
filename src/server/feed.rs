@@ -41,7 +41,7 @@ pub async fn overview(State(app): State<App>, h: HeaderMap) -> Data {
         }else{None};
         let recovery:Option<i64>=db.query_row("SELECT value FROM metadata WHERE key='restored'",[],|r|r.get(0)).optional()?;
         let snapshot:Option<i64>=db.query_row("SELECT value FROM metadata WHERE key='snapshot'",[],|r|r.get(0)).optional()?;
-        Ok(Json(json!({"name":me.name,"owner":me.owner,"device":me.device,"members":members,"devices":devices,
+        Ok(Json(json!({"name":me.name,"owner":me.owner,"device":me.device,"desktop":me.desktop,"members":members,"devices":devices,
             "spaces":spaces,"pending":pending,"max_file":MAX_FILE,"version":VERSION,"storage":storage,
             "restored":recovery,"snapshot":snapshot})))
     }).await

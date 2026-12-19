@@ -1,6 +1,6 @@
 [package]
 name = "muster"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 edition = "2024"
 publish = false
 
@@ -47,7 +47,6 @@ tokio-util = { version = "0.7", features = ["io"] }
 tower-http = { version = "0.7", features = ["fs"] }
 url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
-webauthn-rs = { version = "0.6", default-features = false }
 
 [profile.dev]
 debug = 0

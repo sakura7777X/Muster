@@ -72,15 +72,17 @@ pub fn open(root: &Path, init: bool) -> anyhow::Result<Connection> {
     conn.execute_batch(
         "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;",
     )?;
-    match conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? {
-        0 if init => {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute_batch(include_str!("schema.sql"))?;
-            tx.commit()?;
-        }
-        1 => {}
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let version = tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?;
+    match version {
+        0 if init => tx.execute_batch(include_str!("schema.sql"))?,
+        1 | 2 => {}
         _ => anyhow::bail!("Unsupported database version"),
     }
+    if version < 2 {
+        tx.execute_batch(include_str!("browser.sql"))?;
+    }
+    tx.commit()?;
     Ok(conn)
 }
 

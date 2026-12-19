@@ -135,6 +135,15 @@ impl Drop for Site {
 async fn desktop_login_follows_the_registered_device() {
     let mut site = Site::new();
     let code = site.admin(&["init", "owner"]);
+    let pin = format!("{:06}", uuid::Uuid::new_v4().as_u128() % 1_000_000);
+    let mut configure = site
+        .server()
+        .args(["set-pin", "owner"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(configure.stdin.take().unwrap(), "{pin}").unwrap();
+    assert!(configure.wait().unwrap().success());
     site.start();
     success(site.enroll("pc", &code));
     let identity: Identity =
@@ -185,9 +194,62 @@ async fn desktop_login_follows_the_registered_device() {
         let info: Value = me().await.unwrap().json().await.unwrap();
         assert_eq!(info["device"], identity.device);
         assert_eq!(info["devices"].as_array().unwrap().len(), 1);
+        assert_eq!(info["desktop"], true);
+        let post = |route: &str| {
+            client
+                .post(format!("{base}/{route}"))
+                .header("origin", site.url())
+        };
+        let issue = || post("web/key").header("cookie", cookie).send();
+        let grant: Value = issue().await.unwrap().json().await.unwrap();
+        let bind = || {
+            post("web/bind")
+                .json(&serde_json::json!({"key":grant["key"],"pin":pin,"label":"Phone"}))
+                .send()
+        };
         if revoke {
             site.admin(&["revoke", &identity.device.to_string()]);
+            assert_eq!(bind().await.unwrap().status(), 401);
         } else {
+            let (a, b) = tokio::join!(bind(), bind());
+            let (a, b) = (a.unwrap(), b.unwrap());
+            let (bound, used) = if a.status().is_success() {
+                (a, b)
+            } else {
+                (b, a)
+            };
+            assert_eq!(bound.status(), 200);
+            assert_eq!(used.status(), 401);
+            let browser = bound.headers()["set-cookie"]
+                .to_str()
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap();
+            assert_eq!(
+                post("web/key")
+                    .header("cookie", browser)
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                404
+            );
+            let who = || {
+                client
+                    .get(format!("{base}/me"))
+                    .header("cookie", browser)
+                    .send()
+            };
+            let browser_info: Value = who().await.unwrap().json().await.unwrap();
+            let remove = post("web/revoke")
+                .header("cookie", cookie)
+                .json(&serde_json::json!({"device":browser_info["device"]}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(remove.status(), 200);
+            assert_eq!(who().await.unwrap().status(), 401);
             let logout = client
                 .post(format!("{base}/logout"))
                 .header("origin", site.url())

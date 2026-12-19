@@ -12,6 +12,7 @@ use uuid::Uuid;
 use super::{
     Command,
     auth::secret,
+    browser,
     db::{self, audit, rows},
 };
 
@@ -80,9 +81,19 @@ pub fn execute(root: &Path, cmd: Command) -> Result<()> {
         audit(&conn, "local", "backup", "verified")?;
         return Ok(());
     }
+    if let Command::SetPin { member } = cmd {
+        return browser::set_pin(&mut conn, &member);
+    }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut invite = None;
     match cmd {
+        Command::WebKey { member } => {
+            let key = browser::new_key(&tx, &member, None)
+                .map_err(|_| anyhow::anyhow!("Set a browser PIN for an enabled member first"))?;
+            tx.commit()?;
+            println!("{key}");
+            return Ok(());
+        }
         Command::Init { owner } => {
             create(&tx, &owner, true)?;
             invite = Some(owner);
@@ -113,6 +124,7 @@ pub fn execute(root: &Path, cmd: Command) -> Result<()> {
             );
             tx.execute("UPDATE devices SET active=0 WHERE member=?", [member])?;
             tx.execute("DELETE FROM invitations WHERE member=?", [member])?;
+            tx.execute("DELETE FROM browser_keys WHERE member=?", [member])?;
             audit(
                 &tx,
                 "local",
@@ -221,7 +233,7 @@ fn copy_snapshot(from: &Path, to: &Path, restore: bool) -> Result<()> {
             "Invalid object: {object}"
         );
     }
-    tx.execute_batch("DELETE FROM sessions; DELETE FROM invitations;")?;
+    tx.execute_batch("DELETE FROM sessions; DELETE FROM invitations; DELETE FROM browser_keys;")?;
     if restore {
         tx.execute_batch(
             "DELETE FROM metadata WHERE key='backup_only';

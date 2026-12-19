@@ -1,0 +1,173 @@
+use std::{
+    io::{self, IsTerminal},
+    num::NonZeroU32,
+};
+
+use anyhow::ensure;
+use axum::{
+    Json,
+    extract::State,
+    http::{HeaderMap, StatusCode},
+    response::Response,
+};
+use muster::{VERSION, digest};
+use ring::{
+    pbkdf2,
+    rand::{SecureRandom, SystemRandom},
+};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::Deserialize;
+use serde_json::json;
+
+use super::{
+    App,
+    auth::{self, Channel},
+    db::*,
+};
+
+const ROUNDS: NonZeroU32 = NonZeroU32::new(600_000).unwrap();
+const DENIED: Error = Error(StatusCode::UNAUTHORIZED, "binding_denied");
+
+fn valid_pin(pin: &str) -> bool {
+    (6..=12).contains(&pin.len()) && pin.bytes().all(|c| c.is_ascii_digit())
+}
+
+pub fn set_pin(db: &mut Connection, member: &str) -> anyhow::Result<()> {
+    let input = if io::stdin().is_terminal() {
+        rpassword::prompt_password("Browser PIN (6-12 digits): ")?
+    } else {
+        let mut input = String::new();
+        io::stdin().read_line(&mut input)?;
+        input
+    };
+    let pin = input.trim();
+    ensure!(valid_pin(pin), "Use 6-12 digits");
+    let mut salt = [0; 16];
+    SystemRandom::new()
+        .fill(&mut salt)
+        .map_err(|_| anyhow::anyhow!("Random generator unavailable"))?;
+    let mut verifier = [0; 32];
+    pbkdf2::derive(
+        pbkdf2::PBKDF2_HMAC_SHA256,
+        ROUNDS,
+        &salt,
+        pin.as_bytes(),
+        &mut verifier,
+    );
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    ensure!(tx.execute(
+        "INSERT INTO browser_pins(member,salt,verifier) SELECT name,?,? FROM members WHERE name=? AND enabled=1
+         ON CONFLICT(member) DO UPDATE SET salt=excluded.salt,verifier=excluded.verifier",
+        params![salt,verifier,member])? == 1, "No enabled member");
+    tx.execute("DELETE FROM browser_keys WHERE member=?", [member])?;
+    audit(&tx, "local", "set_browser_pin", member)?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn new_key(db: &Connection, member: &str, issuer: Option<i64>) -> Result<String> {
+    let mut bytes = [0; 32];
+    SystemRandom::new().fill(&mut bytes).map_err(|_| INTERNAL)?;
+    let key = hex::encode(bytes);
+    let inserted=db.execute(
+        "INSERT INTO browser_keys(member,hash,expires,issuer)
+         SELECT name,?,unixepoch()+86400,? FROM members JOIN browser_pins ON member=name WHERE name=? AND enabled=1
+         ON CONFLICT(member) DO UPDATE SET hash=excluded.hash,expires=excluded.expires,issuer=excluded.issuer,failures=0",
+        params![digest(&key),issuer,member])?;
+    if inserted != 1 {
+        return Err(Error(StatusCode::CONFLICT, "pin_not_set"));
+    }
+    audit(db, member, "issue_browser_key", issuer.unwrap_or_default())?;
+    Ok(key)
+}
+
+pub async fn issue(State(app): State<App>, h: HeaderMap) -> Data {
+    app.db
+        .run(move |db| {
+            let me = auth::actor(db, &h)?;
+            if !me.desktop {
+                return Err(MISSING);
+            }
+            Ok(Json(json!({"key":new_key(db,&me.name,Some(me.device))?})))
+        })
+        .await
+}
+
+#[derive(Deserialize)]
+pub struct Bind {
+    key: String,
+    pin: String,
+    label: String,
+}
+
+pub async fn bind(State(app): State<App>, Json(req): Json<Bind>) -> Result<Response> {
+    if req.key.len() != 64
+        || !req.key.bytes().all(|c| c.is_ascii_hexdigit())
+        || !valid_pin(&req.pin)
+    {
+        return Err(DENIED);
+    }
+    if req.label.trim().is_empty()
+        || req.label.len() > 100
+        || req.label.chars().any(char::is_control)
+    {
+        return Err(BAD);
+    }
+    let hash = digest(req.key.to_ascii_lowercase());
+    let token = app
+        .db
+        .run(move |db| {
+            // The key is browser-only, not a device invitation. Verify it before doing costly PIN work.
+            let (member,salt,verifier):(String,Vec<u8>,Vec<u8>)=db.query_row(
+            "SELECT k.member,p.salt,p.verifier FROM browser_keys k JOIN browser_pins p USING(member)
+             JOIN members m ON m.name=k.member LEFT JOIN devices d ON d.id=k.issuer
+             WHERE k.hash=? AND m.enabled=1 AND k.expires>unixepoch() AND k.failures<5
+             AND (k.issuer IS NULL OR (d.active=1 AND d.member=k.member))",
+            [&hash],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).optional()?.ok_or(DENIED)?;
+            if pbkdf2::verify(
+                pbkdf2::PBKDF2_HMAC_SHA256,
+                ROUNDS,
+                &salt,
+                req.pin.as_bytes(),
+                &verifier,
+            )
+            .is_err()
+            {
+                db.execute(
+                    "UPDATE browser_keys SET failures=failures+1 WHERE hash=?",
+                    [hash],
+                )?;
+                // Commit the failed attempt before returning the generic authentication error.
+                return Ok(None);
+            }
+            db.execute("DELETE FROM browser_keys WHERE hash=?", [hash])?;
+            db.execute(
+                "INSERT INTO devices(member,label,kind,credential,version) VALUES(?,?,'web',?,?)",
+                params![member, req.label, auth::secret(), VERSION],
+            )?;
+            let device = db.last_insert_rowid();
+            audit(db, &member, "bind_browser", device)?;
+            Ok(Some(auth::session(db, device, Channel::Web)?))
+        })
+        .await?
+        .ok_or(DENIED)?;
+    Ok(auth::cookie(&token, &app))
+}
+
+#[derive(Deserialize)]
+pub struct Revoke {
+    device: i64,
+}
+
+pub async fn revoke(State(app): State<App>, h: HeaderMap, Json(req): Json<Revoke>) -> Data {
+    app.db
+        .run(move |db| {
+            let me = auth::actor(db, &h)?;
+            if !me.desktop || db.execute(
+            "UPDATE devices SET active=0 WHERE id=? AND member=? AND kind='web' AND active=1",
+            params![req.device,me.name])?!=1 {return Err(MISSING);}
+            audit(db, &me.name, "unbind_browser", req.device)?;
+            Ok(Json(json!({"ok":true})))
+        })
+        .await
+}

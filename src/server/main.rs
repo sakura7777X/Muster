@@ -1,5 +1,6 @@
 mod admin;
 mod auth;
+mod browser;
 mod db;
 mod feed;
 mod post;
@@ -24,8 +25,8 @@ use muster::{MAX_FILE, VERSION, site_url};
 use serde_json::json;
 use tokio::sync::Semaphore;
 use tower_http::services::ServeDir;
+use url::Url;
 use uuid::Uuid;
-use webauthn_rs::prelude::{Url, Webauthn, WebauthnBuilder};
 
 #[derive(Parser)]
 #[command(version)]
@@ -48,6 +49,14 @@ enum Command {
     },
     /// Add a device to an existing member, including access to their history.
     Invite {
+        member: String,
+    },
+    /// Configure this member's browser PIN from a hidden prompt or stdin.
+    SetPin {
+        member: String,
+    },
+    /// Issue a single-use, browser-only key for this member.
+    WebKey {
         member: String,
     },
     Devices,
@@ -90,7 +99,6 @@ struct App {
     origin: String,
     site: String,
     cookie_path: String,
-    webauthn: Arc<Webauthn>,
     challenges: Arc<Mutex<auth::Challenges>>,
     uploads: Arc<Semaphore>,
     reserved: Arc<AtomicU64>,
@@ -141,10 +149,8 @@ async fn main() -> Result<()> {
         return admin::execute(&data, command);
     };
     let site = site_url(&site)?;
-    let mut url = Url::parse(&site)?;
+    let url = Url::parse(&site)?;
     let prefix = url.path().trim_end_matches('/').to_owned();
-    // WebAuthn checks the browser origin; device signatures also include the mount.
-    url.set_path("/");
     let origin = url.origin().ascii_serialization();
     ensure!(
         web.join("index.html").is_file(),
@@ -171,11 +177,6 @@ async fn main() -> Result<()> {
         origin,
         site: site.clone(),
         cookie_path: format!("{prefix}/"),
-        webauthn: Arc::new(
-            WebauthnBuilder::new(url.domain().unwrap(), &url)?
-                .rp_name("Muster")
-                .build()?,
-        ),
         challenges: Default::default(),
         uploads: Arc::new(Semaphore::new(6)),
         reserved: Default::default(),
@@ -187,8 +188,9 @@ async fn main() -> Result<()> {
         .route("/challenge", post(auth::challenge))
         .route("/session", post(auth::login))
         .route("/desktop/open", get(auth::desktop_open))
-        .route("/web/start", post(auth::web_start))
-        .route("/web/finish", post(auth::web_finish))
+        .route("/web/bind", post(browser::bind))
+        .route("/web/key", post(browser::issue))
+        .route("/web/revoke", post(browser::revoke))
         .route("/logout", post(auth::logout))
         .route("/me", get(feed::overview))
         .route("/messages", get(feed::messages))
