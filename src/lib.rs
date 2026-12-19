@@ -1,0 +1,96 @@
+use std::{fs, io::Read, path::Path};
+
+use anyhow::{Result, ensure};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use url::Url;
+
+pub const MAX_FILE: u64 = 100 * 1024 * 1024;
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+pub fn origin(input: &str) -> Result<String> {
+    let url = Url::parse(input)?;
+    ensure!(
+        url.domain().is_some()
+            && (url.scheme() == "https"
+                || (url.scheme() == "http" && url.domain() == Some("localhost")))
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.path() == "/"
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "Use an HTTPS origin, or http://localhost:PORT for local development"
+    );
+    Ok(url.origin().ascii_serialization())
+}
+
+pub fn private_dir(path: &Path) -> Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.recursive(true).create(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        ensure!(
+            path.metadata()?.permissions().mode() & 0o077 == 0,
+            "Directory must be private (chmod 700): {}",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+pub fn encode(data: impl AsRef<[u8]>) -> String {
+    URL_SAFE_NO_PAD.encode(data)
+}
+
+pub fn decode(text: &str) -> Result<Vec<u8>> {
+    Ok(URL_SAFE_NO_PAD.decode(text)?)
+}
+
+pub fn digest(data: impl AsRef<[u8]>) -> String {
+    hex::encode(Sha256::digest(data))
+}
+
+pub fn file_digest(path: &Path) -> std::io::Result<String> {
+    let mut source = fs::File::open(path)?;
+    let mut bytes = [0; 65536];
+    let mut sha = Sha256::new();
+    loop {
+        let n = source.read(&mut bytes)?;
+        if n == 0 {
+            break;
+        }
+        sha.update(&bytes[..n]);
+    }
+    Ok(hex::encode(sha.finalize()))
+}
+
+pub fn signing_input(origin: &str, device: i64, nonce: &str) -> String {
+    format!("Muster device login v1\n{origin}\n{device}\n{nonce}")
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Attachment {
+    pub name: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct Post {
+    pub space: i64,
+    pub text: String,
+    pub assign: Option<String>,
+    pub reply: Option<i64>,
+    pub action: Option<String>,
+    pub version: Option<i64>,
+    pub file: Option<Attachment>,
+}

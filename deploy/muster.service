@@ -1,0 +1,22 @@
+[Unit]
+Description=Muster collaboration server
+After=network.target
+
+[Service]
+User=muster
+Group=muster
+WorkingDirectory=/opt/muster
+StateDirectory=muster
+StateDirectoryMode=0700
+UMask=0077
+Environment=MUSTER_ORIGIN=https://muster.example.com
+ExecStart=/opt/muster/muster-server --data /var/lib/muster serve --web /opt/muster/web/dist
+Restart=on-failure
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target

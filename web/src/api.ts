@@ -1,0 +1,169 @@
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
+
+export type Space = {
+  id: number;
+  kind: "personal" | "dm" | "project" | "public";
+  title: string;
+  creator: string | null;
+  members: string[];
+  unread: number;
+  latest: number | null;
+};
+export type Me = {
+  name: string;
+  owner: boolean;
+  device: number;
+  devices: {
+    id: number;
+    label: string;
+    member: string;
+    seen: number;
+    version: string;
+    kind: string;
+  }[];
+  spaces: Space[];
+  members: string[];
+  pending: number;
+  storage: null | { quota: number; used: number };
+  version: string;
+  restored: number | null;
+  snapshot: number | null;
+  max_file: number;
+};
+export type Task = {
+  assignee: string;
+  status: "claimed" | "open" | "done" | "cancelled" | "returned";
+  version: number;
+  device: number | null;
+  label: string | null;
+  claimed_at: number | null;
+  review: boolean;
+  stale: boolean;
+  present: boolean;
+};
+export type Message = {
+  id: number;
+  sender_id: string;
+  space_id: number;
+  title: string;
+  text: string;
+  created: number;
+  reply: number | null;
+  quoted: string | null;
+  latest_reply: string | null;
+  replies: number;
+  task: Task | null;
+  unread: boolean;
+  file: null | { name: string; size: number; removed: boolean; sha256: string };
+};
+export type Page = {
+  items: Message[];
+  before: number | null;
+  readonly: boolean;
+};
+
+const errors: Record<string, string> = {
+  invalid_input: "请检查填写内容和附件名称",
+  authentication_required: "登录已失效，或成员和邀请信息不正确",
+  state_changed: "记录已变化或名称重复，请刷新后核对",
+  not_found: "内容不存在或已无权访问",
+  busy: "服务繁忙，请稍后重试",
+  storage_full: "存储空间不足，暂时不能上传",
+  integrity_mismatch: "文件校验不符，请重新选择",
+  key_reused: "本次提交内容已改变，请核对上次结果",
+  invalid_origin: "访问地址与服务器配置不符",
+};
+
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    code: string,
+    request: string | null,
+  ) {
+    super(
+      `${errors[code] ?? `请求失败 (${status})`}${request ? ` · ${request.slice(0, 8)}` : ""}`,
+    );
+  }
+}
+export const describe = (e: unknown) =>
+  e instanceof ApiError ? e.message : "连接失败，请检查网络后重试";
+export async function api<T>(
+  route: string,
+  body?: unknown,
+  key: string = crypto.randomUUID(),
+  signal?: AbortSignal,
+): Promise<T> {
+  const multipart = body instanceof FormData;
+  const res = await fetch("/api/v1/" + route, {
+    signal,
+    method: body ? "POST" : "GET",
+    cache: "no-store",
+    headers: body
+      ? {
+          "Idempotency-Key": key,
+          ...(multipart ? {} : { "Content-Type": "application/json" }),
+        }
+      : {},
+    body: multipart ? body : body ? JSON.stringify(body) : undefined,
+  });
+  const result = await res.json().catch(() => null);
+  if (!res.ok || !result)
+    throw new ApiError(
+      res.status,
+      result?.error,
+      res.headers.get("x-request-id"),
+    );
+  return result;
+}
+
+export async function publish(meta: object, file: File | null, key: string) {
+  const form = new FormData();
+  let info;
+  if (file) {
+    const sha = sha256.create();
+    for (let at = 0; at < file.size; at += 1024 * 1024) {
+      sha.update(
+        new Uint8Array(await file.slice(at, at + 1024 * 1024).arrayBuffer()),
+      );
+    }
+    info = {
+      name: file.name,
+      size: file.size,
+      sha256: bytesToHex(sha.digest()),
+    };
+    const check = await api<{ result: { id: number } | null }>(
+      "uploads/check",
+      { ...meta, file: info },
+      key,
+    );
+    if (check.result) return check.result;
+  }
+  form.append("meta", JSON.stringify({ ...meta, file: info }));
+  if (file) form.append("file", file);
+  return api<{ id: number }>("post", form, key);
+}
+
+export const when = (s: number) =>
+  new Date(s * 1000).toLocaleString("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+export const bytes = (size: number) =>
+  size < 1024
+    ? `${size} B`
+    : size < 1048576
+      ? `${(size / 1024).toFixed(1)} KiB`
+      : size < 1073741824
+        ? `${(size / 1048576).toFixed(1)} MiB`
+        : `${(size / 1073741824).toFixed(1)} GiB`;
+export function title(s: Space, me: Me) {
+  return s.kind === "dm"
+    ? `@${s.members.find((m) => m !== me.name)}`
+    : s.kind === "project"
+      ? "# " + s.title
+      : s.title;
+}

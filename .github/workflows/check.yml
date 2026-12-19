@@ -1,0 +1,35 @@
+name: Muster checks
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  handoff:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: rustup update stable && rustup default stable
+      - run: rustup component add rustfmt clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo build --locked
+      - run: cargo test --locked --all-targets
+      - run: npm ci && npm run build
+        working-directory: web
+      - run: npx playwright install --with-deps chromium && npm test
+        working-directory: web
+      - name: Package tested Linux revision
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          cargo build --release --locked
+          tar -czf muster-linux-x64.tar.gz web/dist docs deploy/Caddyfile deploy/muster.service README.md -C target/release muster muster-server
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: muster-linux-x64
+          path: muster-linux-x64.tar.gz
+          retention-days: 14
