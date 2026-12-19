@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { execFileSync, spawn } from "node:child_process";
+import { randomInt } from "node:crypto";
 import { createServer } from "node:net";
 import { resolve } from "node:path";
 import { once } from "node:events";
@@ -11,7 +12,7 @@ const executable = (name: string) =>
   );
 
 for (const prefix of ["", "/muster"]) {
-  test(`passkey, mobile handoff and separate owner history at ${prefix || "root"}`, async ({
+  test(`browser binding, mobile handoff and owner history at ${prefix || "root"}`, async ({
     page,
     context,
   }, info) => {
@@ -39,7 +40,10 @@ for (const prefix of ["", "/muster"]) {
           env: { ...process.env, NO_PROXY: "localhost" },
         },
       );
-    const code = admin("init", "Sakura");
+    admin("init", "Sakura");
+    const pin = String(randomInt(100000, 1000000));
+    execFileSync(server, [...args, "set-pin", "Sakura"], { input: pin + "\n" });
+    const code = admin("web-key", "Sakura");
     const child = spawn(server, [
       ...args,
       "serve",
@@ -76,29 +80,48 @@ for (const prefix of ["", "/muster"]) {
         "--assign",
         "Sakura",
       ]);
-      const session = await context.newCDPSession(page);
-      await session.send("WebAuthn.enable");
-      await session.send("WebAuthn.addVirtualAuthenticator", {
-        options: {
-          protocol: "ctap2",
-          transport: "internal",
-          hasResidentKey: true,
-          hasUserVerification: true,
-          isUserVerified: true,
-          automaticPresenceSimulation: true,
-        },
-      });
       await page.goto(url);
       await expect(page).toHaveURL(`${url}/`);
       const button = (name: string) =>
         page.getByRole("button", { name, exact: true });
-      await expect(button("使用通行密钥登录")).toBeVisible();
-      await page.screenshot({ path: info.outputPath("login.png") });
-      await button("首次使用？用邀请登记").click();
-      await page.getByLabel("一次性邀请码").fill(code);
-      await page.getByLabel("设备名称").fill("Chrome");
-      await button("创建通行密钥").click();
+      await expect(button("进入工作区")).toBeVisible();
+      await page.screenshot({
+        path: info.outputPath("login.png"),
+        animations: "disabled",
+      });
+      const bind = async (key: string) => {
+        await page.getByLabel("一次性密钥").fill(key);
+        await page.getByLabel("PIN 码", { exact: true }).fill(pin);
+        await button("进入工作区").click();
+      };
+      const attempt = async (key: string, entered = pin) =>
+        (
+          await page.request.post(`${url}/api/v1/web/bind`, {
+            headers: { origin },
+            data: { key, pin: entered, label: "Test" },
+          })
+        ).status();
+      const noRedeem = await page.request.post(`${url}/api/v1/enroll`, {
+        data: {
+          invite: code,
+          label: "Other",
+          key: "A".repeat(43),
+          version: "test",
+        },
+      });
+      expect(noRedeem.status()).toBe(401);
+      expect(await attempt(code, "000000")).toBe(401);
+      await bind(code);
       await expect(page.getByText("请确认构建")).toBeVisible();
+      expect(await attempt(code)).toBe(401);
+      const saved = (await context.cookies(`${url}/`)).find(
+        (c) => c.name === "muster",
+      );
+      expect(saved?.httpOnly).toBeTruthy();
+      expect(saved?.sameSite).toBe("Strict");
+      expect(saved?.expires).toBeGreaterThan(Date.now() / 1000 + 86400 * 179);
+      await page.reload();
+      await expect(button("领取")).toBeVisible();
       if (prefix) {
         expect(
           (await context.cookies(origin)).some((c) => c.name === "muster"),
@@ -109,6 +132,13 @@ for (const prefix of ["", "/muster"]) {
       }
       await expect(page.getByText("仅查阅可见")).toHaveCount(0);
       await page.screenshot({ path: info.outputPath("home.png") });
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      const theme = page.getByRole("switch", { name: "深色主题" });
+      await theme.click();
+      await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+      await page.screenshot({ path: info.outputPath("light.png") });
+      await theme.click();
+      await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
       const invalidUpload = await page.evaluate(async () => {
         const me = await (await fetch("./api/v1/me")).json();
         const form = new FormData();
@@ -138,8 +168,13 @@ for (const prefix of ["", "/muster"]) {
       await expect(button("回复")).toHaveCount(0);
       await expect(button("领取")).toHaveCount(0);
       await button("退出登录").click();
-      await page.getByLabel("成员名").fill("Sakura");
-      await button("使用通行密钥登录").click();
+      await expect(button("进入工作区")).toBeVisible();
+      expect((await page.request.get(`${url}/api/v1/me`)).status()).toBe(401);
+      const locked = admin("web-key", "Sakura");
+      for (let i = 0; i < 5; i++)
+        expect(await attempt(locked, "000000")).toBe(401);
+      expect(await attempt(locked)).toBe(401);
+      await bind(admin("web-key", "Sakura"));
       await expect(button("领取")).toBeVisible();
       await page.setViewportSize({ width: 360, height: 780 });
       await page.emulateMedia({ reducedMotion: "reduce" });
@@ -167,6 +202,11 @@ for (const prefix of ["", "/muster"]) {
       expect(result.items[1].task.status).toBe("done");
       await page.emulateMedia({ colorScheme: "dark" });
       await page.screenshot({ path: info.outputPath("thread.png") });
+      const id = (await (await page.request.get(`${url}/api/v1/me`)).json())
+        .device;
+      admin("revoke", String(id));
+      await page.reload();
+      await expect(button("进入工作区")).toBeVisible();
       expect(errors).toEqual([]);
     } finally {
       if (child.exitCode === null) {

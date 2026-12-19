@@ -1,4 +1,4 @@
-# Muster 0.1.0-alpha.3 · 试用手册
+# Muster 0.1.0-alpha.4 · 试用手册
 
 **Windows 桌面版**：已经用 CLI 登记过的个人电脑可双击 `muster-desktop.exe`，无需浏览器邀请或 USB 安全密钥。它使用本机已登记的设备身份，在独立 WebView2 窗口中打开同一工作区。桌面身份与 CLI 一同吊销。退出只结束当次会话，再次启动仍可用本机身份登录；请锁好 Windows 账户。普通浏览器仍需通行密钥。构建：在 Windows 执行 `cargo build --release --locked --features desktop --bin muster-desktop`，服务端至少为 alpha.3。
 
@@ -6,7 +6,7 @@
 
 ## 1. 启动
 
-已有试用包时不需要编译。Windows x64 将完整 ZIP 解压后双击 `Start-Muster.cmd`，它只在本机启动，首次会建立 Sakura 并在窗口显示邀请；数据单独保存在 `%LOCALAPPDATA%\Muster\trial`。以后打开同一个启动器，不会重复登记。请勿在运行中移动程序。Linux x64 可取私有仓库 `main` 通过检查后生成的 Actions 构件，解开其中的 tar.gz，在解包目录用 `./muster-server init Sakura` 和 `./muster-server serve`。两种包都是试用构建，没有自动安装或自启动。
+已有试用包时不需要编译。Windows x64 解压后双击 `Start-Muster.cmd`，只在本机启动，首次建立 Sakura 并提示设置 PIN；数据保存在 `%LOCALAPPDATA%\Muster\trial`。这不是已部署服务器的桌面客户端。Linux x64 可取私有仓库 `main` 通过检查后生成的 Actions 构件，在解包目录执行以下 `muster-server` 命令。
 
 从仓库根目录执行。需要当前 Rust stable、C 编译工具链、CMake、Node.js 22.12+ 和 npm。Linux 建议安装 `build-essential`、`cmake`、`pkg-config` 和系统 CA 证书。前端构建后不需要 Node 常驻。Web 与服务端一起更新。
 
@@ -15,14 +15,18 @@ npm ci --prefix web
 npm run build --prefix web
 cargo build --release --locked
 ./target/release/muster-server init Sakura
+./target/release/muster-server set-pin Sakura
+./target/release/muster-server web-key Sakura
 ./target/release/muster-server serve
 ```
 
 Windows PowerShell 使用 `.\target\release\muster-server.exe` 和 `.\target\release\muster.exe`。以下示例假设这两个程序在 PATH。默认 `data/` 在当前目录，Web 位于 `web/dist/`；可用 `--data`（或 `MUSTER_DATA`）和 `serve --web` 指定独立位置。每次本地管理命令必须指向同一数据目录。不要将数据库、身份目录或备份放在 Web 根目录。
 
-`init` 只做一次。先在本机打开 `http://localhost:8787`，选「首次使用？用邀请登记」，填入终端打印的单次邀请和设备名，按系统提示创建通行密钥。以后用成员名登录。邀请 15 分钟内有效；过期、浏览器和 CLI 分别登记、给已有成员增加新设备，均使用 `muster-server invite 成员名` 重新签发。**不要把邀请码发到聊天、放在 URL、写进命令参数或镜像。** 终端输出应只对相应成员和运维可见。
+`init` 只做一次。`init`、`add` 和 `invite` 打印的是 15 分钟有效的 CLI 邀请，不是网页密钥。`set-pin 成员名` 在服务器交互输入 6–12 位数字 PIN，仅存加盐校验值。修改 PIN 废止未用网页密钥，不强制登出已绑定设备。升级自旧版本时需先为要使用网页的成员设置 PIN；不需重新登记 Windows 客户端。
 
-本机 HTTP 仅限 `localhost` 的开发例外，不接受任意 HTTP 服务器；别用局域网 IP 当成手机登录地址。Web 的通行密钥绑定域名，换到真正的域名需要重新登记。Web 会话使用 HttpOnly、SameSite=Strict，HTTPS 下启用 Secure；30 分钟无请求或 12 小时后失效。前台页面会轮询，离开共享电脑时务必主动退出。同步通行密钥在不同浏览器使用时代表同一个登记，吊销该登记会同时影响它们。
+**浏览器首次使用**：Windows 客户端点「网页密钥 → 生成一次性密钥 → 复制密钥」，或在服务器执行 `muster-server web-key 成员名`。在自己的浏览器打开工作区，粘贴 64 位密钥并输入该成员的 PIN。每个成员只保留最新一把密钥，24 小时内一次有效，PIN 连错五次需要重发。请勿将 PIN、邀请或密钥放进聊天、URL、命令参数或日志。不建议长期使用简单或已告知他人的 PIN。
+
+普通窗口用 HttpOnly、SameSite=Strict 的 Cookie 记住 180 天（HTTPS 下 Secure）。除本机 `localhost` 开发外必须使用 HTTPS。退出、清除 Cookie、过期或换浏览器后要用新的网页密钥。可从对应 Windows 客户端的「设备」页面解除自己的浏览器绑定，也可由服务器吊销设备。解绑不影响 Windows 登录。桌面会话仍为闲置 30 分钟或最长 12 小时，重新打开即可。
 
 ## 2. 让 Agent 按需接入
 
@@ -88,7 +92,7 @@ muster done 1 --rev 2 --text "安装通过" --file report.txt
 
 1. 将匹配平台的 `muster-server` 安装到 `/opt/muster/`，前端构建目录安装到 `/opt/muster/web/dist/`，程序和静态文件不可由服务账号写入。准备归 `muster` 所有、权限 0700 的 `/var/lib/muster`。
 2. 使用该账号执行 `muster-server --data /var/lib/muster init Sakura`。修改 [systemd 模板](../deploy/muster.service) 与 [Caddy 站点示例](../deploy/Caddyfile) 的域名，检查与现有站点无冲突。Muster 只监听 `127.0.0.1:8787`。`MUSTER_ORIGIN` 必须精确匹配公网 HTTPS 来源（含非标准端口）。反向代理保留 Origin，不缓存私有响应。不要记录正文、邀请、Cookie 或认证头。
-3. 启动服务并验证 `GET /api/v1/health`、通行密钥、上传限制、实际链路。公网试用前在入口配好访问范围和限速；当前挑战缓存有总量与时限，但未实现完整的来源限速、冷却和告警策略。未经验证不接收敏感资料。
+3. 启动服务并验证 `GET /api/v1/health`、网页绑定、上传限制、实际链路。公网试用前在入口配好访问范围和限速；当前挑战缓存有总量与时限，但未实现完整的来源限速、冷却和告警策略。未经验证不接收敏感资料。
 4. 设备丢失用 `muster-server devices` 找 ID，再 `muster-server revoke 设备ID`。`disable 成员名` 停用整个成员；`recover 成员名` 废止该成员的所有旧设备与邀请，恢复成员并签发新邀请。所有操作均在服务器本地，使用正确的 `--data`。
 
 ### 复用已有 HTTPS 站点
@@ -140,6 +144,6 @@ npm test
 | --- | --- |
 | [跨进程集成测试](../tests/handoff.rs) | 单次邀请、离线投递、服务重启、幂等重试、双设备并发抢领、换机和旧设备冲突、吊销、下载不覆盖、完整备份和恢复确认 |
 | [权限与容量测试](../tests/handoff.rs) | 主人只读与附件隔离、个人空间、退组失权、非上传者不可移除或恢复、额度不足还能发文字 |
-| [浏览器测试](../web/tests/workspace.spec.ts) | 创建通行密钥、退出再登录、桌面和 360px 手机页面、查阅与收件箱分开、校验失败不发布、领取和附文件完成，CLI 读取结果 |
+| [浏览器测试](../web/tests/workspace.spec.ts) | 一次性网页密钥、PIN 错误上限、退出、吊销、桌面和 360px 手机页面、查阅与收件箱分开、校验失败不发布、领取和附文件完成，CLI 读取结果 |
 
 **还不能宣称正式上线。** 测试不是 Safari 实机、跨区云机、真实容器卷重建、Caddy 证书、磁盘耗尽、断电或异地恢复演练。异常断电可能遗留不再引用的本地对象，首版不自动删除，请监测实际磁盘及流量。未实现受限空间、WSS 心跳、断点续传、流量封顶、自动清理、MCP、桌面安装包及签名更新。先按[项目方案](plan.md#15-交付与验收)在真实环境完成十次交接，再决定后续投入。

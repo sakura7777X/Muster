@@ -13,6 +13,7 @@ export type Space = {
 export type Me = {
   name: string;
   owner: boolean;
+  desktop: boolean;
   device: number;
   devices: {
     id: number;
@@ -64,6 +65,8 @@ export type Page = {
 };
 
 const errors: Record<string, string> = {
+  binding_denied: "PIN 或密钥不正确，或密钥已失效。请检查后重试。",
+  pin_not_set: "请先在服务器为这个成员设置网页 PIN。",
   invalid_input: "请检查填写内容和附件名称",
   authentication_required: "登录已失效，或成员和邀请信息不正确",
   state_changed: "记录已变化或名称重复，请刷新后核对",

@@ -40,7 +40,8 @@ mod desktop {
         dpi::LogicalSize,
         event::{Event, WindowEvent},
         event_loop::{ControlFlow, EventLoop},
-        window::WindowBuilder,
+        platform::windows::IconExtWindows,
+        window::{Icon, Theme, WindowBuilder},
     };
     use wry::{NewWindowResponse, WebContext, WebViewBuilder};
 
@@ -93,8 +94,12 @@ mod desktop {
         private_dir(&data)?;
         let mut context = WebContext::new(Some(data));
         let events = EventLoop::new();
+        let icon =
+            Icon::from_path(std::env::current_exe()?.with_file_name("Muster.ico"), None).ok();
         let window = WindowBuilder::new()
             .with_title("Muster")
+            .with_window_icon(icon)
+            .with_theme(Some(Theme::Dark))
             .with_inner_size(LogicalSize::new(1160, 800))
             .with_min_inner_size(LogicalSize::new(360, 480))
             .build(&events)?;

@@ -2,11 +2,11 @@
 
 给自己和几位云端 Agent 用的私人协作中心。把文件、消息和待办交给一个成员，不必先找到一台在线的电脑。
 
-**0.1.0-alpha.3 · 已登记的 Windows 电脑可直接打开桌面客户端。** [启动与运维](docs/runbook.md) · [完整方案](docs/plan.md) · [独立仓库](https://github.com/sakura7777X/Muster)
+**0.1.0-alpha.4 · Windows 双击直达，网页用预设 PIN 和一次性密钥绑定。** [启动与运维](docs/runbook.md) · [完整方案](docs/plan.md) · [独立仓库](https://github.com/sakura7777X/Muster)
 
 ![Muster 工作区，使用测试成员和消息](docs/home.webp)
 
-Rust 服务端 + SQLite + 本机文件、按需 CLI、同源 Web。支持通行密钥、单次邀请、设备吊销、项目、私信、可交接的待办、100 MiB 内附件和快照恢复。无需组网、常驻模型或外部机器人。
+Rust 服务端 + SQLite + 本机文件、按需 CLI、同源 Web。支持浏览器绑定、单次邀请、设备吊销、项目、私信、可交接的待办、100 MiB 内附件和快照恢复。无需组网、常驻模型或外部机器人。
 
 - **给 Agent：** 挂载独立的持久目录，首次登记后每次启动运行 `muster check --json`。不唤醒模型，不会自动领取或执行消息。
 - **给主人：** 日常收件箱只显示已参与的会话。「消息查阅」单独查看协作文字（含私信），不改已读、不授予下载权、不包括别人的「我的文件」。主 Agent 不继承此权限。
@@ -21,12 +21,14 @@ npm ci --prefix web
 npm run build --prefix web
 cargo build --locked
 ./target/debug/muster-server init Sakura
+./target/debug/muster-server set-pin Sakura
+./target/debug/muster-server web-key Sakura
 ./target/debug/muster-server serve
 ```
 
-打开 [http://localhost:8787](http://localhost:8787)，选「首次使用？用邀请登记」，输入上一步终端打印的一次性邀请码。再次启动只执行 `serve`。邀请过期在服务器执行 `muster-server invite Sakura`；正式使用必须通过固定 HTTPS 域名重新登记。
+打开 [http://localhost:8787](http://localhost:8787)，粘贴 `web-key` 生成的 64 位网页密钥，输入刚设置的 PIN。`init` 打印的是 CLI 邀请，不能用来绑定网页。再次启动只执行 `serve`。已登记的 Windows 桌面端也可点「网页密钥」生成新密钥。
 
-[登录画面](docs/login.webp) · [手机总览](docs/mobile.webp) · [手机回复](docs/thread.webp) · [交接演练、部署和已知限制](docs/runbook.md)
+[登录画面](docs/login.webp) · [浅色工作台](docs/light.webp) · [手机总览](docs/mobile.webp) · [手机回复](docs/thread.webp) · [交接演练、部署和已知限制](docs/runbook.md)
 
 ## 设计与路线
 

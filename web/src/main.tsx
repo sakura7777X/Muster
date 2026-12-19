@@ -4,6 +4,12 @@ import {
   Archive,
   ArrowLeft,
   ArrowUpRight,
+  KeyRound,
+  Laptop,
+  HardDrive,
+  PanelsTopLeft,
+  CircleCheck,
+  MessagesSquare,
   CheckCheck,
   ChevronRight,
   CirclePlus,
@@ -21,11 +27,10 @@ import {
   RefreshCw,
   Search,
   Settings2,
-  Terminal,
   Users,
   X,
 } from "lucide-react";
-import "@fontsource-variable/manrope";
+import "./console.css";
 import {
   api,
   ApiError,
@@ -39,14 +44,17 @@ import {
   type Page,
 } from "./api";
 import { Composer, ProjectForm, type Draft, type Project } from "./Dialogs";
-import { Brand, Landscape, Login } from "./Login";
+import { Brand, BrowserKey, Login } from "./BrowserAccess";
+import { EclipseToggle } from "./components/eclipse-toggle";
+import { ThemeProvider } from "./lib/theme";
+import { DeviceList, Statistics, EmptyArt } from "./Dashboard";
 import { Avatar, Card } from "./Message";
 import "./style.css";
 
 const nav = {
-  home: ["总览", LayoutDashboard],
+  home: ["工作台", LayoutDashboard],
   inbox: ["收件箱", Inbox],
-  files: ["文件", Files],
+  files: ["文件库", Files],
   devices: ["设备", Monitor],
   archive: ["消息查阅", Archive],
 } as const;
@@ -87,6 +95,7 @@ function App() {
   const [modal, setModal] = useState<Project | Draft | null>(null);
   const [search, setSearch] = useState("");
   const [menu, setMenu] = useState(false);
+  const [keyOpen, setKeyOpen] = useState(false);
   const active = useRef<AbortController | null>(null);
   const { section, view } = loc;
   const archive = section === "archive";
@@ -110,6 +119,7 @@ function App() {
     setSignedOut(true);
     setExpired(sessionExpired);
     setModal(null);
+    setKeyOpen(false);
     go(empty);
   }
   async function logout() {
@@ -209,6 +219,24 @@ function App() {
     );
 
   const unread = me.spaces.reduce((n, s) => n + s.unread, 0);
+  const thisDevice = me.devices.find((d) => d.id === me.device);
+  const available = !error;
+  const showKey = () => {
+    setMenu(false);
+    setKeyOpen(true);
+  };
+  const revoke = async (device: number) => {
+    if (
+      !window.confirm("解除绑定后，这个浏览器需要新密钥才能重新进入。继续吗？")
+    )
+      return;
+    try {
+      await api("web/revoke", { device });
+      reload();
+    } catch (err) {
+      setNotice(describe(err));
+    }
+  };
   const filter = (patch: Partial<Location>) =>
     go({ ...loc, before: undefined, thread: undefined, ...patch });
   const openSpace = (space: number) =>
@@ -308,7 +336,7 @@ function App() {
     </div>
   );
   return (
-    <div className="shell">
+    <div className="shell sky">
       <aside className="rail">
         <Brand />
         <nav>
@@ -318,7 +346,9 @@ function App() {
             return (
               <button
                 key={k}
-                className={k === section ? "active" : ""}
+                aria-label={label}
+                aria-current={k === section ? "page" : undefined}
+                className={k === section ? "active raised" : ""}
                 onClick={() => go({ section: k })}
               >
                 <Icon />
@@ -328,11 +358,14 @@ function App() {
             );
           })}
         </nav>
-        <div className="profile">
-          <Avatar name={me.name} />
+        {spaces}
+        <div className="profile satin">
+          {me.desktop ? <Laptop /> : <PanelsTopLeft />}
           <div>
-            <b>{me.name}</b>
-            <small>{me.owner ? "工作区主人" : "普通成员"}</small>
+            <b>{thisDevice?.label ?? me.name}</b>
+            <small>
+              {me.name} · {me.desktop ? "本机" : "网页"}
+            </small>
           </div>
           <button
             onClick={logout}
@@ -348,18 +381,25 @@ function App() {
         <header className="top">
           <div className="heading">
             <Brand />
-            <h1>{nav[section][0]}</h1>
+            <span className={available ? "signal" : "signal offline"} />
+            <span>{available ? "服务正常" : "连接中断"}</span>
+            <span className="server-name">{location.hostname}</span>
           </div>
           <div className="row">
+            {me.desktop && (
+              <button
+                className="key-trigger"
+                onClick={showKey}
+                aria-label="网页密钥"
+              >
+                <KeyRound />
+                <span>网页密钥</span>
+              </button>
+            )}
             <button className="icon" aria-label="刷新" onClick={reload}>
               <RefreshCw className={syncing ? "spin" : ""} />
             </button>
-            {!archive && (
-              <button className="primary" onClick={compose}>
-                <Plus />
-                {isFiles ? "上传文件" : "新消息"}
-              </button>
-            )}
+            <EclipseToggle />
             <button
               className="mobile icon"
               aria-label="个人菜单"
@@ -369,14 +409,12 @@ function App() {
             </button>
           </div>
           {menu && (
-            <div className="popover">
+            <div className="popover satin">
               <strong>{me.name}</strong>
-              {me.owner && (
-                <button onClick={() => go({ section: "archive" })}>
-                  <Archive />
-                  消息查阅
-                </button>
-              )}
+              <button onClick={project}>
+                <FolderPlus />
+                新建项目
+              </button>
               <button onClick={logout}>
                 <LogOut />
                 退出登录
@@ -384,270 +422,352 @@ function App() {
             </div>
           )}
         </header>
-        {error && (
-          <div role="alert" className="warning">
-            <CloudOff />
-            {error} · 暂停更新<button onClick={reload}>重试</button>
-          </div>
-        )}
-        {notice && (
-          <div role="status" className="warning">
-            {notice}
-            <button
-              className="icon"
-              aria-label="收起"
-              onClick={() => setNotice("")}
-            >
-              <X />
-            </button>
-          </div>
-        )}
-        {me.restored && (
-          <div className="warning">
-            已从 {me.snapshot ? when(me.snapshot) : "历史"}{" "}
-            快照恢复，请核对之后的交接记录。
-          </div>
-        )}
-        {home && (
-          <section className="hero">
-            <div className="scenery">
-              <Landscape />
-            </div>
-            <div className="kicker">
-              {new Date().toLocaleDateString("zh-CN", {
-                month: "long",
-                day: "numeric",
-                weekday: "long",
-              })}
-            </div>
-            <h2>你好，{me.name}</h2>
-            <div className="summary">
-              <button onClick={() => go({ section: "inbox", view: "pending" })}>
-                <strong>{me.pending}</strong>待我处理
-                <ArrowUpRight />
-              </button>
-              <button onClick={() => go({ section: "inbox", view: "unread" })}>
-                <strong>{unread}</strong>未读消息
-                <ArrowUpRight />
-              </button>
-            </div>
-          </section>
-        )}
-        {archive && (
-          <div className="warning">
-            <Archive />
-            仅查阅消息文字，包含私信和项目。不会标记已读，不提供私人文件或附件。
-          </div>
-        )}
-        {devices ? (
-          <section className="devices">
-            <p>按需连接 · 最近使用时间不代表 Agent 正在运行。</p>
-            {me.devices.map((d) => (
-              <article key={d.id} className="card">
-                {d.kind === "web" ? <Globe /> : <Terminal />}
-                <h3>{d.label}</h3>
-                <p>
-                  {d.member} · {d.kind.toUpperCase()} · {d.version}
-                </p>
-                <small>
-                  最近使用 {when(d.seen)} {d.id === me.device && " · 本设备"}
-                </small>
-              </article>
-            ))}
-          </section>
-        ) : (
-          <div className={archive ? "layout wide" : "layout"}>
-            <section className="stream">
-              {home ? (
-                <div className="between sectionhead">
-                  <h2>最近交接</h2>
-                  <button onClick={() => go({ section: "inbox" })}>
-                    全部消息
-                    <ChevronRight />
-                  </button>
-                </div>
-              ) : (
-                <>
-                  <div className="filters">
-                    {!archive && (
-                      <select
-                        aria-label="筛选空间"
-                        value={loc.space ?? ""}
-                        onChange={(e) =>
-                          filter({ space: Number(e.target.value) || undefined })
-                        }
-                      >
-                        <option value="">所有空间</option>
-                        {me.spaces.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {title(s, me)}
-                          </option>
-                        ))}
-                      </select>
-                    )}
-                    {archive && (
-                      <select
-                        aria-label="发送人"
-                        value={loc.sender ?? ""}
-                        onChange={(e) =>
-                          filter({ sender: e.target.value || undefined })
-                        }
-                      >
-                        <option value="">所有成员</option>
-                        {me.members.map((m) => (
-                          <option key={m}>{m}</option>
-                        ))}
-                      </select>
-                    )}
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        filter({ q: search.trim() });
-                      }}
-                    >
-                      <input
-                        type="search"
-                        placeholder={archive ? "搜索消息" : "搜索消息或文件"}
-                        value={search}
-                        onChange={(e) => {
-                          setSearch(e.target.value);
-                          if (!e.target.value) filter({ q: "" });
-                        }}
-                      />
-                      <button className="icon" aria-label="搜索">
-                        <Search />
-                      </button>
-                    </form>
-                    {!archive && (
-                      <button
-                        className="mobile icon"
-                        aria-label="添加项目"
-                        onClick={project}
-                      >
-                        <CirclePlus />
-                      </button>
-                    )}
-                  </div>
-                  {current?.kind === "project" &&
-                    current.creator === me.name && (
-                      <button
-                        className="manage"
-                        onClick={() =>
-                          setModal({ kind: "project", space: current })
-                        }
-                      >
-                        <Settings2 />
-                        管理项目成员
-                      </button>
-                    )}
-                  {loc.thread ? (
-                    <button className="manage" onClick={() => filter({})}>
-                      <ArrowLeft />
-                      返回列表 · 正在查看 #{loc.thread} 的回复
-                    </button>
-                  ) : (
-                    !archive && (
-                      <div className="tabs">
-                        {tabs.map(([v, t]) => (
-                          <button
-                            key={v}
-                            className={v === (view ?? "") ? "active" : ""}
-                            onClick={() => filter({ view: v })}
-                          >
-                            {t}
-                          </button>
-                        ))}
-                      </div>
-                    )
-                  )}
-                  {loc.before && (
-                    <button
-                      className="manage"
-                      onClick={() => go({ ...loc, before: undefined })}
-                    >
-                      <ArrowLeft />
-                      回到最新
-                    </button>
-                  )}
-                </>
-              )}
-              {!page && !error && <p>正在读取…</p>}
-              {page && !page.items.length && !error && (
-                <div className="blank">
-                  {isFiles ? (
-                    <Files />
-                  ) : view === "pending" ? (
-                    <CheckCheck />
-                  ) : (
-                    <Inbox />
-                  )}
-                  <h3>
-                    {loc.q
-                      ? "没有匹配记录"
-                      : view === "pending"
-                        ? "暂时没有待办"
+        <div className="workspace">
+          <div className="between page-head">
+            <div>
+              <h1>{nav[section][0]}</h1>
+              <p>
+                {home
+                  ? new Date().toLocaleDateString("zh-CN", {
+                      year: "numeric",
+                      month: "long",
+                      day: "numeric",
+                      weekday: "long",
+                    })
+                  : devices
+                    ? "按最近使用时间排列，不代表设备持续在线"
+                    : archive
+                      ? "只读 · 不改变已读状态，不展示附件或私人文件"
+                      : current
+                        ? title(current, me)
                         : isFiles
-                          ? "这里还没有文件"
-                          : "暂时没有消息"}
-                  </h3>
-                  {!archive && !loc.q && (
-                    <button className="ghost" onClick={compose}>
-                      {isFiles ? "上传文件" : "写一条消息"}
-                      <ArrowUpRight />
-                    </button>
-                  )}
-                </div>
-              )}
-              {page?.items.slice(0, home ? 6 : undefined).map((m) => (
-                <Card
-                  key={m.id}
-                  message={m}
-                  me={me}
-                  archive={archive}
-                  space={me.spaces.find((s) => s.id === m.space_id)}
-                  busy={busy}
-                  compose={setModal}
-                  act={act}
-                  thread={(id) =>
-                    go({ section: archive ? "archive" : "inbox", thread: id })
-                  }
-                />
-              ))}
-              {page?.before && !home && (
-                <button
-                  className="more ghost"
-                  onClick={() => go({ ...loc, before: page.before! })}
-                >
-                  更早的记录
-                </button>
-              )}
-            </section>
-            {!archive && (
-              <aside className="secondary">
-                {spaces}
-                <div className="meta">
-                  <Users />
-                  {me.members.length} 位成员 ·{" "}
-                  {me.spaces.filter((s) => s.kind === "project").length} 个项目
-                </div>
-                {me.storage && (
-                  <div className="storage">
-                    <small>附件存储（含已移除）</small>
-                    <meter
-                      min={0}
-                      max={me.storage.quota || 1}
-                      value={me.storage.used}
-                    />
-                    <small>
-                      {bytes(me.storage.used)} / {bytes(me.storage.quota)}
-                    </small>
-                  </div>
+                          ? "会话附件与个人文件"
+                          : "消息、回复与待办"}
+              </p>
+            </div>
+            {!archive && !devices && (
+              <div className="row">
+                {home && (
+                  <button className="ghost new-project" onClick={project}>
+                    <FolderPlus />
+                    新建项目
+                  </button>
                 )}
-              </aside>
+                <button className="primary" onClick={compose}>
+                  <Plus />
+                  {isFiles ? "上传文件" : "新消息"}
+                </button>
+              </div>
             )}
           </div>
-        )}
+          {error && (
+            <div role="alert" className="warning">
+              <CloudOff />
+              {error} · 暂停更新<button onClick={reload}>重试</button>
+            </div>
+          )}
+          {notice && (
+            <div role="status" className="warning">
+              {notice}
+              <button
+                className="icon"
+                aria-label="收起"
+                onClick={() => setNotice("")}
+              >
+                <X />
+              </button>
+            </div>
+          )}
+          {me.restored && (
+            <div className="warning">
+              已从 {me.snapshot ? when(me.snapshot) : "历史"}{" "}
+              快照恢复，请核对之后的交接记录。
+            </div>
+          )}
+          {home && <Statistics me={me} unread={unread} go={go} />}
+          {devices ? (
+            <section className="devices">
+              <DeviceList me={me} revoke={revoke} />
+            </section>
+          ) : (
+            <div className={home ? "layout" : "layout wide"}>
+              <section className={`stream satin ${home ? "recent" : ""}`}>
+                {home ? (
+                  <div className="between sectionhead">
+                    <h2>
+                      <MessagesSquare />
+                      最近消息
+                    </h2>
+                    <button onClick={() => go({ section: "inbox" })}>
+                      全部消息
+                      <ChevronRight />
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="filters">
+                      {!archive && (
+                        <select
+                          aria-label="筛选空间"
+                          value={loc.space ?? ""}
+                          onChange={(e) =>
+                            filter({
+                              space: Number(e.target.value) || undefined,
+                            })
+                          }
+                        >
+                          <option value="">所有空间</option>
+                          {me.spaces.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {title(s, me)}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                      {archive && (
+                        <select
+                          aria-label="发送人"
+                          value={loc.sender ?? ""}
+                          onChange={(e) =>
+                            filter({ sender: e.target.value || undefined })
+                          }
+                        >
+                          <option value="">所有成员</option>
+                          {me.members.map((m) => (
+                            <option key={m}>{m}</option>
+                          ))}
+                        </select>
+                      )}
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          filter({ q: search.trim() });
+                        }}
+                      >
+                        <input
+                          type="search"
+                          placeholder={archive ? "搜索消息" : "搜索消息或文件"}
+                          value={search}
+                          onChange={(e) => {
+                            setSearch(e.target.value);
+                            if (!e.target.value) filter({ q: "" });
+                          }}
+                        />
+                        <button className="icon" aria-label="搜索">
+                          <Search />
+                        </button>
+                      </form>
+                      {!archive && (
+                        <button
+                          className="mobile icon"
+                          aria-label="添加项目"
+                          onClick={project}
+                        >
+                          <CirclePlus />
+                        </button>
+                      )}
+                    </div>
+                    {current?.kind === "project" &&
+                      current.creator === me.name && (
+                        <button
+                          className="manage"
+                          onClick={() =>
+                            setModal({ kind: "project", space: current })
+                          }
+                        >
+                          <Settings2 />
+                          管理项目成员
+                        </button>
+                      )}
+                    {loc.thread ? (
+                      <button className="manage" onClick={() => filter({})}>
+                        <ArrowLeft />
+                        返回列表 · 正在查看 #{loc.thread} 的回复
+                      </button>
+                    ) : (
+                      !archive && (
+                        <div className="tabs">
+                          {tabs.map(([v, t]) => (
+                            <button
+                              key={v}
+                              className={v === (view ?? "") ? "active" : ""}
+                              onClick={() => filter({ view: v })}
+                            >
+                              {t}
+                            </button>
+                          ))}
+                        </div>
+                      )
+                    )}
+                    {loc.before && (
+                      <button
+                        className="manage"
+                        onClick={() => go({ ...loc, before: undefined })}
+                      >
+                        <ArrowLeft />
+                        回到最新
+                      </button>
+                    )}
+                  </>
+                )}
+                {!page && !error && <p>正在读取…</p>}
+                {page && !page.items.length && !error && (
+                  <div className="blank">
+                    {home ? (
+                      <EmptyArt />
+                    ) : isFiles ? (
+                      <Files />
+                    ) : view === "pending" ? (
+                      <CheckCheck />
+                    ) : (
+                      <Inbox />
+                    )}
+                    <h3>
+                      {loc.q
+                        ? "没有匹配记录"
+                        : view === "pending"
+                          ? "暂时没有待办"
+                          : isFiles
+                            ? "这里还没有文件"
+                            : home
+                              ? "还没有交接记录"
+                              : "暂时没有消息"}
+                    </h3>
+                    {home && <p>给伙伴留言，或把文件留给另一台设备。</p>}
+                    {!archive && !loc.q && (
+                      <button className="ghost" onClick={compose}>
+                        {isFiles ? "上传文件" : "写一条消息"}
+                        <ArrowUpRight />
+                      </button>
+                    )}
+                  </div>
+                )}
+                {page?.items.slice(0, home ? 6 : undefined).map((m) => (
+                  <Card
+                    key={m.id}
+                    message={m}
+                    me={me}
+                    archive={archive}
+                    space={me.spaces.find((s) => s.id === m.space_id)}
+                    busy={busy}
+                    compose={setModal}
+                    act={act}
+                    thread={(id) =>
+                      go({ section: archive ? "archive" : "inbox", thread: id })
+                    }
+                  />
+                ))}
+                {page?.before && !home && (
+                  <button
+                    className="more ghost"
+                    onClick={() => go({ ...loc, before: page.before! })}
+                  >
+                    更早的记录
+                  </button>
+                )}
+              </section>
+              {home && (
+                <aside className="secondary">
+                  <div className="satin panel">
+                    <div className="between sectionhead">
+                      <h2>
+                        <Monitor />
+                        最近设备
+                      </h2>
+                      <button onClick={() => go({ section: "devices" })}>
+                        全部
+                        <ChevronRight />
+                      </button>
+                    </div>
+                    <DeviceList me={me} compact />
+                  </div>
+                  {me.storage && (
+                    <button
+                      className="storage satin panel"
+                      onClick={() => go({ section: "files" })}
+                    >
+                      <span className="between">
+                        <b>
+                          <HardDrive />
+                          附件存储
+                        </b>
+                        <ArrowUpRight />
+                      </span>
+                      <meter
+                        min={0}
+                        max={me.storage.quota || 1}
+                        value={me.storage.used}
+                      />
+                      <span className="between">
+                        <small>
+                          {bytes(me.storage.used)} / {bytes(me.storage.quota)}
+                        </small>
+                        <small>
+                          {(
+                            (100 * me.storage.used) /
+                            (me.storage.quota || 1)
+                          ).toFixed(1)}
+                          %
+                        </small>
+                      </span>
+                    </button>
+                  )}
+                  <div className="satin panel people">
+                    <div className="between sectionhead">
+                      <h2>
+                        <Users />
+                        工作区成员
+                      </h2>
+                      <small>{me.members.length} 人</small>
+                    </div>
+                    {me.members.slice(0, 5).map((name) => {
+                      const dm = me.spaces.find(
+                        (s) =>
+                          s.kind === "dm" &&
+                          s.members.includes(name) &&
+                          name !== me.name,
+                      );
+                      return (
+                        <button
+                          key={name}
+                          disabled={!dm}
+                          onClick={() => dm && openSpace(dm.id)}
+                        >
+                          <Avatar name={name} />
+                          <b>{name}</b>
+                          {name === me.name ? (
+                            <small>我</small>
+                          ) : (
+                            <ChevronRight />
+                          )}
+                        </button>
+                      );
+                    })}
+                    {me.members.length > 5 && (
+                      <button onClick={compose}>
+                        联系其他成员
+                        <ChevronRight />
+                      </button>
+                    )}
+                  </div>
+                </aside>
+              )}
+            </div>
+          )}
+          <footer className="footnote">
+            <span>
+              Muster <span>v{me.version}</span>
+            </span>
+            {available && (
+              <span>
+                <CircleCheck />
+                已同步
+              </span>
+            )}
+          </footer>
+        </div>
       </main>
+      {keyOpen && me.desktop && <BrowserKey close={() => setKeyOpen(false)} />}
       {modal?.kind === "post" && (
         <Composer
           me={me}
@@ -668,4 +788,8 @@ function App() {
   );
 }
 
-createRoot(document.getElementById("root")!).render(<App />);
+createRoot(document.getElementById("root")!).render(
+  <ThemeProvider>
+    <App />
+  </ThemeProvider>,
+);

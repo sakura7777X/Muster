@@ -6,13 +6,17 @@ set "MUSTER_ORIGIN=http://localhost:8787"
 if not exist "muster-server.exe" goto missing
 if not exist "web\dist\index.html" goto missing
 if not exist "%MUSTER_DATA%\muster.sqlite" (
-  echo Register Sakura with the one-time invitation below. Keep it private.
-  muster-server.exe init Sakura
+  muster-server.exe init Sakura >nul
+  if errorlevel 1 goto failed
+  muster-server.exe set-pin Sakura
+  if errorlevel 1 goto failed
+  echo Browser key:
+  muster-server.exe web-key Sakura
   if errorlevel 1 goto failed
 )
 echo Open http://localhost:8787 in your browser once the server is ready.
-echo For another invitation, run this in a separate terminal in this folder:
-echo muster-server.exe --data "%MUSTER_DATA%" invite Sakura
+echo For a new browser key, run this in a separate terminal in this folder:
+echo muster-server.exe --data "%MUSTER_DATA%" web-key Sakura
 echo Press Ctrl+C to stop.
 muster-server.exe serve
 if errorlevel 1 goto failed
