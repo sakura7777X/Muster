@@ -39,11 +39,17 @@ mod desktop {
     use tao::{
         dpi::LogicalSize,
         event::{Event, WindowEvent},
-        event_loop::{ControlFlow, EventLoop},
-        platform::windows::IconExtWindows,
-        window::{Icon, Theme, WindowBuilder},
+        event_loop::{ControlFlow, EventLoopBuilder},
+        platform::windows::{IconExtWindows, WindowBuilderExtWindows},
+        window::{Icon, WindowBuilder},
     };
     use wry::{NewWindowResponse, WebContext, WebViewBuilder};
+
+    enum Frame {
+        Minimize,
+        Maximize,
+        Close,
+    }
 
     async fn authorize(site: &str, id: &Identity) -> Result<HeaderMap> {
         let challenge: Value = Client::builder()
@@ -93,20 +99,36 @@ mod desktop {
         let data = home.join("desktop");
         private_dir(&data)?;
         let mut context = WebContext::new(Some(data));
-        let events = EventLoop::new();
+        let events = EventLoopBuilder::<Frame>::with_user_event().build();
+        let proxy = events.create_proxy();
         let icon =
             Icon::from_path(std::env::current_exe()?.with_file_name("Muster.ico"), None).ok();
         let window = WindowBuilder::new()
             .with_title("Muster")
             .with_window_icon(icon)
-            .with_theme(Some(Theme::Dark))
+            .with_decorations(false)
+            .with_undecorated_shadow(true)
             .with_inner_size(LogicalSize::new(1160, 800))
             .with_min_inner_size(LogicalSize::new(360, 480))
             .build(&events)?;
         let root = format!("{site}/");
+        let page = root.clone();
         let webview = WebViewBuilder::new_with_web_context(&mut context)
             .with_incognito(true)
             .with_devtools(false)
+            .with_initialization_script("window.musterFrame=true")
+            .with_ipc_handler(move |request| {
+                if request.uri().to_string() != page {
+                    return;
+                }
+                let command = match request.body().as_str() {
+                    "minimize" => Frame::Minimize,
+                    "maximize" => Frame::Maximize,
+                    "close" => Frame::Close,
+                    _ => return,
+                };
+                let _ = proxy.send_event(command);
+            })
             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
             .with_navigation_handler(move |url| url.starts_with(&root))
             .with_url_and_headers(format!("{site}/api/v1/desktop/open"), headers)
@@ -114,12 +136,24 @@ mod desktop {
         events.run(move |event, _, flow| {
             let _keep_alive = (&window, &webview, &context);
             *flow = ControlFlow::Wait;
-            if let Event::WindowEvent {
-                event: WindowEvent::CloseRequested,
-                ..
-            } = event
-            {
-                *flow = ControlFlow::Exit;
+            match event {
+                Event::UserEvent(Frame::Minimize) => window.set_minimized(true),
+                Event::UserEvent(Frame::Maximize) => window.set_maximized(!window.is_maximized()),
+                Event::UserEvent(Frame::Close)
+                | Event::WindowEvent {
+                    event: WindowEvent::CloseRequested,
+                    ..
+                } => *flow = ControlFlow::Exit,
+                Event::WindowEvent {
+                    event: WindowEvent::Resized(_),
+                    ..
+                } => {
+                    let _ = webview.evaluate_script(&format!(
+                        "window.dispatchEvent(new CustomEvent('muster-resize',{{detail:{}}}))",
+                        window.is_maximized()
+                    ));
+                }
+                _ => {}
             }
         })
     }

@@ -47,6 +47,8 @@ import { Composer, ProjectForm, type Draft, type Project } from "./Dialogs";
 import { Brand, BrowserKey, Login } from "./BrowserAccess";
 import { EclipseToggle } from "./components/eclipse-toggle";
 import { ThemeProvider } from "./lib/theme";
+import { Frame } from "./Frame";
+import { DropFiles } from "./DropFiles";
 import { DeviceList, Statistics, EmptyArt } from "./Dashboard";
 import { Avatar, Card } from "./Message";
 import "./style.css";
@@ -220,6 +222,7 @@ function App() {
 
   const unread = me.spaces.reduce((n, s) => n + s.unread, 0);
   const thisDevice = me.devices.find((d) => d.id === me.device);
+  const dropSpace = current ?? me.spaces.find((s) => s.kind === "personal");
   const available = !error;
   const showKey = () => {
     setMenu(false);
@@ -768,6 +771,22 @@ function App() {
         </div>
       </main>
       {keyOpen && me.desktop && <BrowserKey close={() => setKeyOpen(false)} />}
+      {!modal && (
+        <DropFiles
+          hint={
+            archive || keyOpen
+              ? "当前页面不能添加附件"
+              : `松开添加到「${dropSpace ? title(dropSpace, me) : "新消息"}」，确认后发送`
+          }
+          receive={(file) => {
+            if (keyOpen || archive) {
+              setNotice("请在工作台、收件箱或文件库添加附件");
+              return;
+            }
+            setModal({ kind: "post", file, space: dropSpace?.id });
+          }}
+        />
+      )}
       {modal?.kind === "post" && (
         <Composer
           me={me}
@@ -788,8 +807,10 @@ function App() {
   );
 }
 
+if (window.musterFrame) document.documentElement.dataset.frame = "";
 createRoot(document.getElementById("root")!).render(
   <ThemeProvider>
+    {window.musterFrame && <Frame />}
     <App />
   </ThemeProvider>,
 );

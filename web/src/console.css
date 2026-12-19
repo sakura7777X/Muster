@@ -8,7 +8,7 @@
  *   the current selection only. It stays low in colour on purpose, because
  * - green / amber / red / gray mean state and nothing else: they are the only vivid colours.
  *   `--cool` (moonlight) marks traffic that your own devices carry.
- * - Locally bundled Latin type, native Chinese type, tabular numbers.
+ * - PingFang SC subsets from Hive, tabular numbers.
  * - Motion: strong ease-out, ≤ 220 ms for UI, nothing on keyboard-driven actions. The one long
  *   motion is the eclipse that changes the theme.
  *
@@ -18,6 +18,25 @@
  */
 @import "tailwindcss";
 @import "@fontsource-variable/inter";
+
+@font-face {
+  font-family: MusterPingFang;
+  src: local("PingFang SC Regular"),url("./fonts/PingFangSC-Regular.subset.woff2") format("woff2");
+  font-weight:400;
+  font-display:swap;
+}
+@font-face {
+  font-family: MusterPingFang;
+  src: local("PingFang SC Medium"),url("./fonts/PingFangSC-Medium.subset.woff2") format("woff2");
+  font-weight:500;
+  font-display:swap;
+}
+@font-face {
+  font-family: MusterPingFang;
+  src: local("PingFang SC Semibold"),url("./fonts/PingFangSC-Semibold.subset.woff2") format("woff2");
+  font-weight:600 900;
+  font-display:swap;
+}
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
@@ -135,7 +154,7 @@
 }
 
 @theme inline {
-  --font-sans: "Inter Variable", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", system-ui,
+  --font-sans: MusterPingFang, "Inter Variable", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", system-ui,
     sans-serif;
   --font-mono: ui-monospace, "SFMono-Regular", "Cascadia Code", "JetBrains Mono", Menlo, Consolas, monospace,
     "PingFang SC", "Microsoft YaHei UI";

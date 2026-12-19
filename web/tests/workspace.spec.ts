@@ -182,11 +182,15 @@ for (const prefix of ["", "/muster"]) {
       await button("领取").click();
       await button("提交结果").click();
       await page.getByLabel("处理说明").fill("已验证");
-      await page.locator("input[type=file]").setInputFiles({
-        name: "结果.txt",
-        mimeType: "text/plain",
-        buffer: Buffer.from("ok"),
+      const transfer = await page.evaluateHandle(() => {
+        const data = new DataTransfer();
+        data.items.add(new File(["ok"], "结果.txt", { type: "text/plain" }));
+        return data;
       });
+      await page.locator("dialog").dispatchEvent("dragover", { dataTransfer: transfer });
+      await expect(page.getByText("松开添加附件")).toBeVisible();
+      await page.locator("dialog").dispatchEvent("drop", { dataTransfer: transfer });
+      await expect(page.locator("dialog .attachment")).toContainText("结果.txt");
       await button("提交结果并完成").click();
       await expect(page.getByText("已完成", { exact: true })).toBeVisible();
       await expect(page.getByText("结果.txt", { exact: false })).toBeVisible();

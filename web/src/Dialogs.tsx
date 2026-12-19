@@ -6,6 +6,7 @@ import {
   type ReactNode,
 } from "react";
 import { ArrowUpRight, Paperclip, X } from "lucide-react";
+import { DropFiles } from "./DropFiles";
 import {
   api,
   bytes,
@@ -19,6 +20,7 @@ import {
 
 export type Draft = {
   kind: "post";
+  file?: File;
   space?: number;
   reply?: Message;
   action?: "done" | "cancel" | "return";
@@ -108,7 +110,7 @@ export function Composer({
   const [space, setSpace] = useState(reply?.space_id ?? draft.space ?? 0);
   const [body, setBody] = useState("");
   const [assign, setAssign] = useState("");
-  const [file, setFile] = useState<File | null>(null);
+  const [file, setFile] = useState<File | null>(draft.file ?? null);
   const picker = useRef<HTMLInputElement>(null);
   const s = me.spaces.find((v) => v.id === space);
   const { busy, error, submit, changed } = useSubmit();
@@ -120,6 +122,18 @@ export function Composer({
   const tooBig = file && file.size > me.max_file;
   return (
     <Modal heading={heading} close={close} busy={busy}>
+      <DropFiles
+        hint={
+          busy ? "正在发送，请稍候" : file ? "松开替换附件" : "松开添加附件"
+        }
+        receive={(f) => {
+          if (!busy) {
+            changed();
+            setFile(f);
+            if (picker.current) picker.current.value = "";
+          }
+        }}
+      />
       <form
         onChange={changed}
         onSubmit={(e) =>
@@ -242,7 +256,7 @@ export function Composer({
               onClick={() => picker.current?.click()}
             >
               <Paperclip />
-              附件
+              {file ? "替换附件" : "选择或拖入附件"}
             </button>
             <button
               className="primary"

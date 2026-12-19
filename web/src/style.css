@@ -8,6 +8,84 @@
 body {
   overflow-wrap: anywhere;
 }
+:root[data-frame] {
+  --caption: 138px;
+}
+[data-frame] :is(.top, .rail .brand, .entry > header) {
+  -webkit-app-region: drag;
+  app-region: drag;
+  user-select: none;
+}
+[data-frame] :is(.top, .entry > header) {
+  padding-right: calc(var(--caption) + 18px);
+}
+[data-frame]
+  :is(.top .row, .popover, .eclipse-toggle, .caption-controls, button) {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+.caption-controls {
+  display: flex;
+  position: fixed;
+  right: 0;
+  top: 0;
+  height: 56px;
+  width: var(--caption);
+  z-index: 70;
+}
+.caption-controls button {
+  flex: 1;
+  color: var(--fg-2);
+}
+.caption-controls button:hover {
+  background: var(--surface-3);
+}
+.caption-controls button:last-child:hover {
+  background: #c42b1c;
+  color: white;
+}
+@media (max-width: 600px) {
+  :root[data-frame] {
+    --caption: 102px;
+  }
+  [data-frame] .top {
+    padding-inline: 9px calc(var(--caption) + 4px);
+  }
+  [data-frame] .top .brand {
+    font-size: 0;
+    gap: 0;
+  }
+  [data-frame] .top .signal,
+  [data-frame] .top .row > button[aria-label="刷新"] {
+    display: none;
+  }
+}
+.drop-zone {
+  pointer-events: none;
+  position: fixed;
+  z-index: 80;
+  inset: 64px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  background: color-mix(in srgb, var(--surface-1) 92%, transparent);
+  backdrop-filter: blur(8px);
+  color: var(--accent-text);
+  border: 2px dashed var(--accent);
+  border-radius: 16px;
+  font-weight: 500;
+  text-align: center;
+  padding: 20px;
+}
+dialog .drop-zone {
+  inset: 10px;
+}
+.drop-zone svg.lucide {
+  width: 36px;
+  height: 36px;
+}
 svg.lucide {
   width: 17px;
   height: 17px;
