@@ -132,7 +132,7 @@ fn v2_migration_keeps_ids_and_does_not_modify_old_snapshots() {
         migrated
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        7
+        8
     );
     assert_eq!(
         migrated

@@ -3,6 +3,7 @@ import {
   ArrowUpRight,
   CheckCheck,
   Globe,
+  ImagePlus,
   Laptop,
   Mail,
   Monitor,
@@ -11,6 +12,7 @@ import {
   Users,
 } from "lucide-react";
 import { api, describe, when, type Me } from "./api";
+import { AvatarEditor, DeviceMark } from "./Avatar";
 import { Modal } from "./Dialogs";
 import { cities } from "./places";
 
@@ -112,16 +114,28 @@ export function RecentDevices({ me }: { me: Me }) {
 }
 
 export function ProfileEditor({
+  me,
   device: d,
   close,
   saved,
 }: {
+  me: Me;
   device: Me["devices"][number];
   close: () => void;
   saved: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [portrait, setPortrait] = useState(false);
+  if (portrait)
+    return (
+      <AvatarEditor
+        me={me}
+        device={d}
+        close={() => setPortrait(false)}
+        saved={saved}
+      />
+    );
   return (
     <Modal heading="设备资料" busy={busy} close={close}>
       <form
@@ -141,10 +155,23 @@ export function ProfileEditor({
         }}
       >
         <fieldset disabled={busy}>
-          <p>
-            登记名：{d.enrolled_label} · 属于 {d.member}
-            。资料仅对能看见此设备的成员展示。
-          </p>
+          <div className="device-portrait">
+            <DeviceMark device={d} />
+            <div>
+              <b>{d.label}</b>
+              <small>
+                登记名 {d.enrolled_label} · 属于 {d.member}
+              </small>
+            </div>
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => setPortrait(true)}
+            >
+              <ImagePlus />
+              {d.avatar ? "更换头像" : "设置头像"}
+            </button>
+          </div>
           <label>
             显示名称
             <input

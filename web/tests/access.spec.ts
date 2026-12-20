@@ -128,6 +128,38 @@ test("access management, process list and bans", async ({ page }, info) => {
       fullPage: true,
       animations: "disabled",
     });
+    // An unattended machine in managed mode is approved here, by the owner, from a browser.
+    enroll("Kai", "kai-box", admin("add", "Kai"));
+    const kai = cli("Kai", [
+      "access",
+      "request",
+      "lin-box",
+      "--scope",
+      "exec",
+      "--reason",
+      "联调",
+      "--minutes",
+      "30",
+    ]).id as number;
+    await expect(pending).toContainText("Kai · kai-box 申请「命令与终端」");
+    await expect(pending).toContainText("Lin 的 lin-box");
+    await pending.getByRole("button", { name: "批准" }).click();
+    await expect(card("当前有效授权")).toContainText("Kai · kai-box 已获准");
+    expect(
+      cli("Kai", ["exec", "lin-box", "--", "echo", "from-kai"]).stdout,
+    ).toContain("from-kai");
+    // The owner reaches it without asking, so it is not offered in the request form.
+    expect(
+      cli("Sakura", ["exec", "lin-box", "--", "echo", "from-owner"]).stdout,
+    ).toContain("from-owner");
+    await card("申请访问其他电脑")
+      .getByRole("button", { name: "新申请" })
+      .click();
+    await expect(
+      card("申请访问其他电脑").locator("select").first(),
+    ).not.toContainText("lin-box");
+    cli("Sakura", ["access", "revoke", String(kai)]);
+    await expect(card("当前有效授权")).not.toContainText("Kai");
     // The machine signs; then the command runs and is recorded for both sides.
     expect(cli("Sakura", ["access", "approve", String(exec)]).status).toBe(
       "approved",
@@ -160,7 +192,34 @@ test("access management, process list and bans", async ({ page }, info) => {
 
     // The board: a read-only task manager, asked for on demand.
     await page.getByRole("button", { name: "看板", exact: true }).click();
+    await page.screenshot({
+      path: info.outputPath("board-map.png"),
+      fullPage: true,
+      animations: "disabled",
+    });
     await page.getByRole("button", { name: "卡片" }).click();
+    // The owner gives a computer its own picture.
+    await page.getByRole("button", { name: "编辑设备 lin-box" }).click();
+    await page.screenshot({
+      path: info.outputPath("device-edit.png"),
+      animations: "disabled",
+    });
+    await page.getByRole("button", { name: "设置头像" }).click();
+    await page.locator(".avatar-editor input[type=file]").setInputFiles({
+      name: "dot.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+        "base64",
+      ),
+    });
+    await page.getByRole("button", { name: "保存头像" }).click();
+    await expect(page.locator(".node-card .node-mark img")).toHaveCount(1);
+    await page.screenshot({
+      path: info.outputPath("board-cards.png"),
+      fullPage: true,
+      animations: "disabled",
+    });
     await page.getByRole("button", { name: "查看 lin-box 详情" }).click();
     await page.getByRole("tab", { name: "进程" }).click();
     await expect(page.locator(".process-list tbody tr").first()).toBeVisible();

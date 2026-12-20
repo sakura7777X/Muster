@@ -422,11 +422,23 @@ pub async fn approve(api: &Api, id: i64) -> Result<Value> {
         .as_array()
         .and_then(|a| a.iter().find(|g| g["id"] == id))
         .context("No such request")?;
-    ensure!(
-        g["device"] == api.device && g["status"] == "pending",
-        "Approve on the machine the request is for: {}",
-        g["device_label"]
-    );
+    ensure!(g["status"] == "pending", "No such request");
+    if g["device"] != api.device {
+        ensure!(
+            g["steward"] == true,
+            "Approve on the machine the request is for: {}",
+            g["device_label"]
+        );
+        // An unattended machine in `managed` mode is approved here, in the workspace.
+        return request(api.post(&format!("access/grants/{id}/approve")))
+            .await
+            .with_context(|| {
+                format!(
+                    "{} is not in managed mode: approve on that machine",
+                    g["device_label"]
+                )
+            });
+    }
     let terms = muster::GrantTerms {
         id,
         target: api.device,

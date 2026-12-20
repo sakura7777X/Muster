@@ -48,14 +48,14 @@ mod desktop {
         time::Duration,
     };
     use tao::{
-        dpi::LogicalSize,
+        dpi::{LogicalSize, PhysicalPosition},
         event::{Event, WindowEvent},
-        event_loop::{ControlFlow, EventLoopBuilder},
-        window::WindowBuilder,
+        event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget},
+        window::{Window, WindowBuilder},
     };
     #[cfg(windows)]
     use tao::{
-        platform::windows::{IconExtWindows, WindowBuilderExtWindows},
+        platform::windows::{IconExtWindows, WindowBuilderExtWindows, WindowExtWindows},
         window::Icon,
     };
     use tray_icon::{
@@ -117,42 +117,6 @@ mod desktop {
         }
     }
 
-    /// A native question no web page can answer for the user. Everything that opens
-    /// this machine to others passes through here, so a tampered page cannot do it.
-    fn confirm(text: &str) -> bool {
-        #[cfg(windows)]
-        {
-            use windows_sys::Win32::UI::WindowsAndMessaging::*;
-            let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain([0]).collect() };
-            let (text, title) = (wide(text), wide("Muster · 本机确认"));
-            // SAFETY: both strings are null-terminated and outlive the modal call.
-            unsafe {
-                MessageBoxW(
-                    std::ptr::null_mut(),
-                    text.as_ptr(),
-                    title.as_ptr(),
-                    MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST,
-                ) == IDYES
-            }
-        }
-        #[cfg(target_os = "macos")]
-        {
-            Command::new("osascript")
-                .args([
-                    "-e",
-                    "on run argv",
-                    "-e",
-                    "display dialog (item 1 of argv) with title \"Muster · 本机确认\" buttons {\"取消\", \"允许\"} default button 1 cancel button 1 with icon caution",
-                    "-e",
-                    "end run",
-                    "--",
-                ])
-                .arg(text)
-                .output()
-                .is_ok_and(|o| o.status.success())
-        }
-    }
-
     fn local_state(home: &Path, device: i64) -> Value {
         let policy = LocalPolicy::read(home).unwrap_or_default();
         json!({"device":device,"version":muster::VERSION,"platform":muster::platform(),
@@ -186,12 +150,16 @@ mod desktop {
         }
     }
 
-    /// Ask, sign with this machine's key, and remember the approval locally. The
-    /// background service honours this local record, never the server's word.
-    fn approve(home: &Path, site: &str, grant: i64) -> Result<Value> {
+    /// A request as this computer itself read it from the workspace.
+    struct Review {
+        terms: muster::GrantTerms,
+        seconds: u64,
+    }
+
+    /// The page only names a request. What is shown and later signed is read here, with
+    /// this computer's own session, so a tampered page cannot swap the requester or terms.
+    fn review(home: &Path, site: &str, grant: i64) -> Result<(Value, Review)> {
         let id = Identity::read(home)?;
-        // The page only names a request. What is shown and signed is read here, with this
-        // computer's own session, so a tampered page cannot swap the requester or the terms.
         let list: Value = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
@@ -222,47 +190,66 @@ mod desktop {
         ensure!(number("device")? == id.device, "请在被访问的那台电脑上批准");
         let seconds = number("seconds")?;
         ensure!((60..=86400).contains(&seconds), "申请时长无效");
-        let scope = field("scope")?;
-        let mut policy = LocalPolicy::read(home).unwrap_or_default();
-        let opens = match scope.as_str() {
-            "view" => !policy.share_metrics,
-            "files" => !policy.files,
-            _ => policy.remote == Remote::Off,
-        };
-        let question = format!(
-            "{} 的电脑「{}」（设备 #{}）申请在 {} 分钟内{}。\n\n事由：{}\n{}\n是否批准？可随时在「访问管理」撤销。",
-            field("requester")?,
-            g["from_label"].as_str().unwrap_or("未命名"),
-            number("from")?,
-            seconds / 60,
-            scope_text(&scope),
-            g["reason"].as_str().unwrap_or_default(),
-            if opens {
-                "\n批准会同时打开本机对应的开关。\n"
-            } else {
-                ""
-            },
-        );
-        ensure!(confirm(&question), "已在本机拒绝");
         let terms = muster::GrantTerms {
             id: number("id")?,
             target: id.device,
             requester: field("requester")?,
             requester_device: number("from")?,
             key: field("key")?,
-            scope: scope.clone(),
-            expires: muster::policy::now() + seconds as u64,
+            scope: field("scope")?,
+            expires: 0,
         };
+        let policy = LocalPolicy::read(home).unwrap_or_default();
+        let opens = match terms.scope.as_str() {
+            "view" => !policy.share_metrics,
+            "files" => !policy.files,
+            _ => policy.remote == Remote::Off,
+        };
+        let span = if seconds >= 3600 {
+            format!("{} 小时", (seconds as f64 / 360.0).round() / 10.0)
+        } else {
+            format!("{} 分钟", seconds / 60)
+        };
+        let card = json!({
+            "title":format!("{} 申请访问这台电脑", terms.requester),
+            "rows":[
+                ["来自", format!("{} 的电脑「{}」（设备 #{}）", terms.requester,
+                    g["from_label"].as_str().unwrap_or("未命名"), terms.requester_device)],
+                ["想做什么", scope_text(&terms.scope)],
+                ["时长", format!("{span}，到期自动断开")],
+                ["事由", g["reason"].as_str().unwrap_or_default()],
+            ],
+            "warn":opens.then_some("批准会同时打开本机对应的开关。"),
+            "foot":"批准后可随时在「访问管理」撤销。",
+            "yes":"批准",
+        });
+        Ok((
+            card,
+            Review {
+                terms,
+                seconds: seconds as u64,
+            },
+        ))
+    }
+
+    /// Sign with this machine's key and remember the approval locally. The background
+    /// service honours this local record, never the server's word.
+    fn sign(home: &Path, site: &str, review: Review) -> Result<Value> {
+        let id = Identity::read(home)?;
+        let mut terms = review.terms;
+        terms.expires = muster::policy::now() + review.seconds;
         let signature = id.sign(&terms.input(site))?;
+        let (grant, expires, scope) = (terms.id, terms.expires, terms.scope.clone());
+        let mut policy = LocalPolicy::read(home).unwrap_or_default();
         let mut local = Approvals::read(home).unwrap_or_default();
-        local.0.retain(|a| a.id != terms.id);
+        local.0.retain(|a| a.id != grant);
         local.0.push(muster::policy::Approval {
-            id: terms.id,
+            id: grant,
             requester: terms.requester,
             device: terms.requester_device,
             key: terms.key,
             scope: terms.scope,
-            expires: terms.expires,
+            expires,
         });
         local.save(home)?;
         match scope.as_str() {
@@ -280,7 +267,89 @@ mod desktop {
             _ => {}
         }
         policy.save(home)?;
-        Ok(json!({"id":terms.id,"expires":terms.expires,"signature":signature}))
+        Ok(json!({"id":grant,"expires":expires,"signature":signature}))
+    }
+
+    /// What a confirmed question goes on to do.
+    enum Then {
+        Switch(&'static str),
+        Mode(Remote),
+        Approve(Box<Review>),
+        Update(u64),
+    }
+
+    /// A question in a small window of its own, drawn by this program and never by the
+    /// workspace page. Everything that opens this machine to others passes through here,
+    /// so a tampered page cannot answer for the user.
+    fn ask(
+        target: &EventLoopWindowTarget<Frame>,
+        proxy: EventLoopProxy<Frame>,
+        parent: &Window,
+        card: &Value,
+    ) -> Result<(Window, wry::WebView)> {
+        #[cfg(windows)]
+        const PAGE: &str = "http://muster-ask.localhost/";
+        #[cfg(target_os = "macos")]
+        const PAGE: &str = "muster-ask://localhost/";
+        // `<` never reaches the markup: the card cannot close the script it is embedded in.
+        let html = include_str!("desktop-ask.html")
+            .replace("/*CARD*/{}", &card.to_string().replace('<', "\\u003c"))
+            .into_bytes();
+        let window = WindowBuilder::new()
+            .with_title("Muster · 本机确认")
+            .with_inner_size(LogicalSize::new(460, 300))
+            .with_resizable(false)
+            .with_visible(false);
+        #[cfg(windows)]
+        let window = window
+            .with_decorations(false)
+            .with_undecorated_shadow(true)
+            .with_skip_taskbar(true)
+            .with_owner_window(parent.hwnd());
+        #[cfg(target_os = "macos")]
+        let window = window.with_always_on_top(true);
+        #[cfg(target_os = "macos")]
+        let _ = parent;
+        let window = window.build(target)?;
+        let view = WebViewBuilder::new()
+            .with_incognito(true)
+            .with_devtools(false)
+            .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+            .with_custom_protocol("muster-ask".into(), move |_, _| {
+                wry::http::Response::builder()
+                    .header("Content-Type", "text/html; charset=utf-8")
+                    .body(html.clone().into())
+                    .expect("static question response")
+            })
+            .with_navigation_handler(|url| url == PAGE)
+            .with_ipc_handler(move |msg| {
+                if msg.uri() != PAGE {
+                    return;
+                }
+                let event = match msg.body().as_str() {
+                    "yes" => Frame::Answer(true),
+                    "no" => Frame::Answer(false),
+                    body => match body.strip_prefix("h:").and_then(|h| h.parse::<f64>().ok()) {
+                        Some(h) => Frame::AskHeight(h.clamp(160.0, 680.0)),
+                        None => return,
+                    },
+                };
+                let _ = proxy.send_event(event);
+            })
+            .with_url("muster-ask://localhost/")
+            .build(&window)?;
+        Ok((window, view))
+    }
+
+    /// Over the middle of the workspace window.
+    fn centre(prompt: &Window, parent: &Window) {
+        if let Ok(at) = parent.outer_position() {
+            let (outer, own) = (parent.outer_size(), prompt.outer_size());
+            prompt.set_outer_position(PhysicalPosition::new(
+                at.x + (outer.width as i32 - own.width as i32) / 2,
+                at.y + (outer.height as i32 - own.height as i32) / 2,
+            ));
+        }
     }
 
     async fn cli_token(http: &Client, site: &str, id: &Identity) -> Result<String> {
@@ -431,6 +500,9 @@ mod desktop {
         /// A request from the workspace page, as JSON.
         Local(String),
         Updated(Option<String>),
+        /// The confirmation window measured itself and is ready to be shown.
+        AskHeight(f64),
+        Answer(bool),
         Quit,
         QuitAll,
         #[cfg(windows)]
@@ -718,7 +790,8 @@ mod desktop {
                 "window.dispatchEvent(new CustomEvent('{name}',{{detail:{detail}}}))"
             ));
         };
-        events.run(move |event, _, flow| {
+        let mut prompt: Option<(Window, wry::WebView, Then)> = None;
+        events.run(move |event, target, flow| {
             let _keep_alive = (&window, &webview, &context, &_tray);
             *flow = ControlFlow::Wait;
             // After any local change: the tray and the page both show what is on disk.
@@ -756,18 +829,78 @@ mod desktop {
                 }
                 Event::UserEvent(Frame::Local(body)) => {
                     let v: Value = serde_json::from_str(&body).unwrap_or_default();
+                    let mut question: Option<(Value, Then)> = None;
                     match v["local"].as_str() {
+                        // One question at a time; the open one comes back to the front.
+                        Some("set" | "approve" | "update") if prompt.is_some() => {
+                            if let Some((w, ..)) = &prompt {
+                                w.set_focus();
+                            }
+                        }
                         Some("set") => {
-                            let on = v["value"] == true;
-                            let (key, question) = match v["key"].as_str() {
-                                Some("metrics") => ("metrics", "允许这台电脑向工作区上报 CPU、内存、磁盘和网速，并让有权限的成员查看进程列表？"),
-                                Some("files") => ("files", "允许工作区成员读写这台电脑的共享文件夹？\n\n其他位置的文件不会被访问。"),
-                                Some("remote") => ("remote", "允许其他设备申请访问这台电脑（执行命令、终端、SSH）？\n\n每一次访问仍需要你在本机逐个批准。"),
-                                _ => ("", ""),
+                            let policy = LocalPolicy::read(&home).unwrap_or_default();
+                            let key = match v["key"].as_str() {
+                                Some("metrics") => "metrics",
+                                Some("files") => "files",
+                                Some("remote") => "remote",
+                                _ => "",
                             };
-                            // Closing is always immediate; opening is confirmed outside the page.
-                            if !key.is_empty() && (!on || confirm(question)) {
-                                let _ = switch(&home, key, on);
+                            // Closing or narrowing is immediate; opening is confirmed outside the page.
+                            match (key, &v["value"]) {
+                                ("", _) => {}
+                                (_, Value::Bool(false)) => {
+                                    let _ = switch(&home, key, false);
+                                }
+                                ("remote", Value::String(mode)) if mode == "approve" => {
+                                    if policy.remote == Remote::Managed {
+                                        let mut policy = policy;
+                                        policy.remote = Remote::Approve;
+                                        let _ = policy.save(&home);
+                                    }
+                                }
+                                ("remote", Value::String(mode)) if mode == "managed" => {
+                                    question = Some((
+                                        json!({
+                                            "title":"把这台电脑设为托管（无人值守）？",
+                                            "lines":["适合没有人看着的云电脑。工作区的主人和这台电脑的管理者可以直接执行命令、打开终端和 SSH；其他成员的申请由主人在工作区批准，不再需要在这台电脑上确认。"],
+                                            "warn":"不要在你自己日常使用的电脑上打开。",
+                                            "yes":"设为托管"}),
+                                        Then::Mode(Remote::Managed),
+                                    ));
+                                }
+                                ("metrics", Value::Bool(true)) => {
+                                    question = Some((
+                                        json!({
+                                            "title":"允许上报这台电脑的资源？",
+                                            "lines":["CPU、内存、磁盘和网速会显示在看板上，有权限的成员可以查看进程列表。"],
+                                            "yes":"允许上报"}),
+                                        Then::Switch("metrics"),
+                                    ));
+                                }
+                                ("files", Value::Bool(true)) => {
+                                    let folder = policy
+                                        .shared()
+                                        .map(|p| p.display().to_string())
+                                        .unwrap_or_default();
+                                    question = Some((
+                                        json!({
+                                            "title":"允许成员读写本机的共享文件夹？",
+                                            "lines":["只开放下面这个文件夹，其他位置的文件不会被访问。"],
+                                            "rows":[["共享文件夹", folder]],
+                                            "yes":"允许"}),
+                                        Then::Switch("files"),
+                                    ));
+                                }
+                                ("remote", Value::Bool(true)) => {
+                                    question = Some((
+                                        json!({
+                                            "title":"允许其他设备申请访问这台电脑？",
+                                            "lines":["包括执行命令、终端和 SSH。打开后，每一次访问仍然要在这台电脑上逐个批准。"],
+                                            "yes":"允许申请"}),
+                                        Then::Switch("remote"),
+                                    ));
+                                }
+                                _ => {}
                             }
                         }
                         Some("cutoff") => {
@@ -775,31 +908,112 @@ mod desktop {
                         }
                         Some("approve") => {
                             let id = v["id"].as_i64().unwrap_or_default();
-                            let detail = approve(&home, &site, id)
-                                .unwrap_or_else(|e| json!({"id":id,"error":format!("{e:#}")}));
-                            emit(&webview, "muster-approved", &detail);
+                            match review(&home, &site, id) {
+                                Ok((card, review)) => {
+                                    question = Some((card, Then::Approve(Box::new(review))))
+                                }
+                                Err(e) => emit(
+                                    &webview,
+                                    "muster-approved",
+                                    &json!({"id":id,"error":format!("{e:#}")}),
+                                ),
+                            }
                         }
                         Some("forget") => {
-                            if let (Ok(mut local), Some(id)) = (Approvals::read(&home), v["id"].as_i64()) {
+                            if let (Ok(mut local), Some(id)) =
+                                (Approvals::read(&home), v["id"].as_i64())
+                            {
                                 local.0.retain(|a| a.id != id);
                                 let _ = local.save(&home);
                             }
                         }
                         Some("update") => {
-                            let version = v["version"].as_str().unwrap_or("新版本").chars().take(40).collect::<String>();
-                            if let Some(sequence) = v["sequence"].as_u64()
-                                && confirm(&format!("安装 Muster {version}？\n\n程序会先验证发布签名，完成后自动重新打开。"))
-                            {
-                                let (home, site, done) = (home.clone(), site.clone(), worker.clone());
-                                std::thread::spawn(move || {
-                                    let error = install_update(&home, &site, sequence).err().map(|e| format!("{e:#}"));
-                                    let _ = done.send_event(Frame::Updated(error));
-                                });
+                            let version = v["version"]
+                                .as_str()
+                                .unwrap_or("新版本")
+                                .chars()
+                                .take(40)
+                                .collect::<String>();
+                            if let Some(sequence) = v["sequence"].as_u64() {
+                                question = Some((
+                                    json!({
+                                        "title":format!("安装 Muster {version}？"),
+                                        "lines":["会先验证发布签名，安装完成后自动重新打开。"],
+                                        "yes":"安装"}),
+                                    Then::Update(sequence),
+                                ));
                             }
                         }
                         _ => {}
                     }
+                    if let Some((mut card, then)) = question {
+                        if v["theme"] == "light" {
+                            card["theme"] = json!("light");
+                        }
+                        window.set_visible(true);
+                        window.set_minimized(false);
+                        match ask(target, worker.clone(), &window, &card) {
+                            Ok((w, view)) => prompt = Some((w, view, then)),
+                            Err(e) => {
+                                if let Then::Approve(r) = then {
+                                    emit(
+                                        &webview,
+                                        "muster-approved",
+                                        &json!({"id":r.terms.id,"error":format!("{e:#}")}),
+                                    );
+                                }
+                            }
+                        }
+                    }
                     sync();
+                }
+                Event::UserEvent(Frame::AskHeight(height)) => {
+                    if let Some((w, ..)) = &prompt {
+                        w.set_inner_size(LogicalSize::new(460.0, height));
+                        centre(w, &window);
+                        w.set_visible(true);
+                        w.set_focus();
+                    }
+                }
+                Event::UserEvent(Frame::Answer(yes)) => {
+                    if let Some((w, view, then)) = prompt.take() {
+                        drop(view);
+                        drop(w);
+                        window.set_focus();
+                        match then {
+                            Then::Switch(key) if yes => {
+                                let _ = switch(&home, key, true);
+                            }
+                            Then::Mode(mode) if yes => {
+                                let mut policy = LocalPolicy::read(&home).unwrap_or_default();
+                                policy.remote = mode;
+                                let _ = policy.save(&home);
+                            }
+                            Then::Approve(review) => {
+                                let id = review.terms.id;
+                                let detail = if yes {
+                                    sign(&home, &site, *review).unwrap_or_else(
+                                        |e| json!({"id":id,"error":format!("{e:#}")}),
+                                    )
+                                } else {
+                                    json!({"id":id,"declined":true})
+                                };
+                                emit(&webview, "muster-approved", &detail);
+                            }
+                            Then::Update(sequence) if yes => {
+                                let (home, site, done) =
+                                    (home.clone(), site.clone(), worker.clone());
+                                std::thread::spawn(move || {
+                                    let error = install_update(&home, &site, sequence)
+                                        .err()
+                                        .map(|e| format!("{e:#}"));
+                                    let _ = done.send_event(Frame::Updated(error));
+                                });
+                            }
+                            _ => {}
+                        }
+                        sync();
+                    }
                 }
                 Event::UserEvent(Frame::Updated(None)) => {
                     if std::env::current_exe().and_then(|exe| Command::new(exe).spawn()).is_ok() {
@@ -826,15 +1040,23 @@ mod desktop {
                     stop_service(&home);
                     *flow = ControlFlow::Exit;
                 }
-                Event::UserEvent(Frame::Close)
-                | Event::WindowEvent {
-                    event: WindowEvent::CloseRequested,
-                    ..
-                } => window.set_visible(false),
+                Event::UserEvent(Frame::Close) => window.set_visible(false),
                 Event::WindowEvent {
-                    event: WindowEvent::Resized(_),
+                    event: WindowEvent::CloseRequested,
+                    window_id,
                     ..
                 } => {
+                    if window_id == window.id() {
+                        window.set_visible(false);
+                    } else {
+                        let _ = worker.send_event(Frame::Answer(false));
+                    }
+                }
+                Event::WindowEvent {
+                    event: WindowEvent::Resized(_),
+                    window_id,
+                    ..
+                } if window_id == window.id() => {
                     let _ = webview.evaluate_script(&format!(
                         "window.dispatchEvent(new CustomEvent('muster-resize',{{detail:{}}}))",
                         window.is_maximized()

@@ -9,19 +9,17 @@ import {
   Database,
   Globe2,
   HardDrive,
-  Laptop,
   LayoutGrid,
   MapPin,
   MemoryStick,
   Pencil,
   Radio,
   Search,
-  Server,
   ShieldCheck,
-  Smartphone,
 } from "lucide-react";
 import { remoteText, type Reading as Access } from "./Access";
 import { api, bytes, describe, when, type Me } from "./api";
+import { DeviceMark } from "./Avatar";
 import { ProfileEditor } from "./Dashboard";
 import { Modal } from "./Dialogs";
 import { cities } from "./places";
@@ -190,14 +188,10 @@ function machine(
     : !d
       ? "运行中"
       : online
-        ? current
-          ? "采样中"
-          : "已连接"
-        : last
-          ? "采样中断"
-          : d.kind === "web"
-            ? "未连接"
-            : "按需连接";
+        ? "在线"
+        : d.kind === "web"
+          ? "未连接"
+          : "离线";
   return {
     device: d,
     id: d?.id ?? 0,
@@ -226,21 +220,11 @@ function NodeCard({
   revoke?: (id: number) => void;
 }) {
   const d = n.device;
-  const Icon =
-    !d || d.icon === "server"
-      ? Server
-      : d.icon === "phone" || /iPhone|Android/.test(d.enrolled_label)
-        ? Smartphone
-        : d.kind === "web" || d.icon === "globe"
-          ? Globe2
-          : Laptop;
   const here = d?.id === me.device;
   return (
     <article className={`node-card ${d ? "satin" : "central-node"}`}>
       <header>
-        <div className="node-mark">
-          <Icon />
-        </div>
+        <DeviceMark device={d} />
         <div className="node-id">
           <h3 title={n.label}>{n.label}</h3>
           <small>
@@ -265,15 +249,21 @@ function NodeCard({
         <div className="node-empty">
           {!d
             ? "等待服务器首个样本"
-            : n.last
-              ? `上次采样 ${when(n.last.at)} · 已过期`
-              : d.kind === "web"
-                ? "浏览器只报告连接，不读取系统资源"
-                : !n.readable
-                  ? "未获资源查看权限"
-                  : here && me.desktop
-                    ? "在「访问管理」或系统托盘开启「允许上报设备资源」"
-                    : `最近使用 ${when(d.seen)} · 暂无资源上报`}
+            : d.kind === "web"
+              ? "浏览器只报告是否在线，不读取系统资源"
+              : n.access?.state && !n.access.state.policy.metrics
+                ? here && me.desktop
+                  ? "本机已关闭资源上报，所以这里没有 CPU、内存和磁盘。可在「访问管理」重新打开。"
+                  : "这台设备关闭了资源上报，只显示是否在线"
+                : n.last
+                  ? n.online
+                    ? `资源数据停在 ${when(n.last.at)}，等待下一次上报`
+                    : `已离线 · 最后一次资源数据 ${when(n.last.at)}`
+                  : !n.readable
+                    ? "未获资源查看权限"
+                    : n.online
+                      ? "已连接，尚未上报资源"
+                      : `离线 · 最近使用 ${when(d.seen)}`}
         </div>
       )}
       <footer>
@@ -351,6 +341,7 @@ export function Fleet({
   const connected = nodes.filter((n) => n.online).length;
   const regions = [...new Set(nodes.map((n) => n.city).filter(place))];
   const metrics = nodes.filter((n) => n.current);
+  const unplaced = nodes.filter((n) => !place(n.city)).length;
   function view(v: boolean) {
     setMap(v);
     pick("");
@@ -425,10 +416,11 @@ export function Fleet({
                 <i />
                 {data ? `${connected} 台在线` : "连接中"}
               </span>
-              <span>
-                {nodes.length - nodes.filter((n) => place(n.city)).length}{" "}
-                台未标注
-              </span>
+              {unplaced > 0 && (
+                <span title="在设备的「编辑」里选择城市后，会出现在地图上">
+                  {unplaced} 台未设置城市，不在地图上
+                </span>
+              )}
               {!!city && (
                 <button onClick={() => pick("")}>
                   {place(city)} · 清除筛选
@@ -477,13 +469,14 @@ export function Fleet({
           {me.owner && (
             <p className="fleet-help">
               <MapPin />
-              在设备「编辑」中标注城市，仅主人可见。未采样的机器不计入实时资源。
+              在设备「编辑」里可以改名称、头像和所在城市；城市只有你能看到。
             </p>
           )}
         </>
       )}
       {editing && (
         <ProfileEditor
+          me={me}
           device={editing}
           close={() => edit(undefined)}
           saved={() => {
@@ -727,10 +720,12 @@ function Detail({
             <dd>{remoteText[p?.remote ?? "off"]}</dd>
             <dt>我的权限</dt>
             <dd>
-              {rights?.control
+              {rights?.control && (p?.remote === "managed" || !rights.request)
                 ? "可直接执行命令和 SSH"
                 : rights?.request
-                  ? "需要对方批准"
+                  ? p?.remote === "managed"
+                    ? "需要主人在「访问管理」批准"
+                    : "需要在那台电脑上批准"
                   : "不可执行命令"}
               {rights?.files ? " · 可用共享夹" : ""}
             </dd>
@@ -741,7 +736,7 @@ function Detail({
               <code>ssh muster-{slug}</code>
             </p>
           )}
-          {rights?.request && (
+          {rights?.request && !(rights.control && p?.remote === "managed") && (
             <button className="primary" onClick={() => request?.(n.id)}>
               申请访问
             </button>

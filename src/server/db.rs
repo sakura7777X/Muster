@@ -74,14 +74,14 @@ pub fn open(root: &Path, init: bool, serve_lock_held: bool) -> anyhow::Result<Co
     )?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let version = tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?;
-    let _migration_guard = if version < 7 && !serve_lock_held {
+    let _migration_guard = if version < 8 && !serve_lock_held {
         Some(super::admin::server_lock(root)?)
     } else {
         None
     };
     match version {
         0 if init => tx.execute_batch(include_str!("schema.sql"))?,
-        1..=7 => {}
+        1..=8 => {}
         _ => anyhow::bail!("Unsupported database version"),
     }
     if version < 2 {
@@ -107,6 +107,9 @@ pub fn open(root: &Path, init: bool, serve_lock_held: bool) -> anyhow::Result<Co
     }
     if version < 7 {
         tx.execute_batch(include_str!("access.sql"))?;
+    }
+    if version < 8 {
+        tx.execute_batch(include_str!("portraits.sql"))?;
     }
     tx.commit()?;
     conn.pragma_update(None, "foreign_keys", true)?;

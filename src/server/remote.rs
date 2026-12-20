@@ -57,6 +57,14 @@ impl Hub {
     pub fn state(&self, device: i64) -> Option<&Value> {
         self.links.get(&device).map(|l| &l.state)
     }
+    /// Connected machines that report the unattended `managed` mode.
+    pub fn unattended(&self) -> Vec<i64> {
+        self.links
+            .iter()
+            .filter(|(_, l)| l.state["policy"]["remote"] == "managed")
+            .map(|(id, _)| *id)
+            .collect()
+    }
 }
 
 impl App {

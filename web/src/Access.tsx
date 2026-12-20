@@ -48,6 +48,8 @@ type Grant = {
   device: number;
   device_label: string;
   incoming: boolean;
+  /** This member may decide the request: its own machine, or one it administers. */
+  steward: boolean;
   target: string;
   scope: string;
   reason: string;
@@ -101,9 +103,18 @@ const outcomes: Record<string, string> = {
   bad_signature: "签名不符，已拒绝",
   server_restart: "服务重启，已断开",
 };
-export const remoteText = { off: "关闭", approve: "逐次批准", managed: "托管" };
+export const remoteText = {
+  off: "关闭",
+  approve: "逐次批准",
+  managed: "托管（无人值守）",
+};
 const send = (message: object) =>
-  window.ipc?.postMessage(JSON.stringify(message));
+  window.ipc?.postMessage(
+    JSON.stringify({
+      ...message,
+      theme: document.documentElement.dataset.theme,
+    }),
+  );
 const minutes = (s: number) =>
   s >= 3600 ? `${Math.round(s / 360) / 10} 小时` : `${Math.round(s / 60)} 分钟`;
 
@@ -224,9 +235,15 @@ function RequestForm({
   preset?: number;
   done: (error?: string) => void;
 }) {
-  const targets = me.devices.filter(
-    (d) => fleet.find((r) => r.id === d.id)?.rights.request,
-  );
+  const reading = (id?: number) => fleet.find((r) => r.id === id);
+  // Machines this member already reaches directly need no request.
+  const targets = me.devices.filter((d) => {
+    const r = reading(d.id);
+    return (
+      r?.rights.request &&
+      !(r.rights.control && r.state?.policy.remote === "managed")
+    );
+  });
   const mine = me.devices.filter(
     (d) => d.kind === "cli" && d.member === me.name,
   );
@@ -242,10 +259,11 @@ function RequestForm({
   if (!targets.length)
     return (
       <p className="access-empty">
-        没有需要申请的设备。能直接访问的设备不必申请，受限设备只由它的对接人管理。
+        没有需要申请的电脑：你能直接访问的电脑不必申请。
       </p>
     );
   const needsComputer = scope !== "view" && !mine.length;
+  const mode = reading(target.id)?.state?.policy.remote ?? "off";
   return (
     <form
       className="access-form"
@@ -322,7 +340,15 @@ function RequestForm({
       <p className="wide">
         {needsComputer
           ? "命令、终端和 SSH 由一台已登记的电脑签名发起；请先登记电脑。"
-          : `${scopes[scope][1]}。对方在那台电脑上批准后生效，到期自动断开。`}
+          : `${scopes[scope][1]}。${
+              !reading(target.id)?.linked
+                ? "这台电脑的后台服务没有连接，暂时无法访问。"
+                : mode === "managed"
+                  ? "这台电脑无人值守，由主人在「访问管理」批准后生效，到期自动断开。"
+                  : mode === "approve"
+                    ? `需要 ${target.member} 在那台电脑上批准，到期自动断开。`
+                    : "这台电脑还没有打开远程访问，对方打开并批准后才生效。"
+            }`}
       </p>
       <button className="primary" disabled={busy || needsComputer}>
         提交申请
@@ -342,6 +368,7 @@ export function Access({ me, preset }: { me: Me; preset?: number }) {
   const [fleet, setFleet] = useState<Reading[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(0);
+  const [asking, ask] = useState(preset !== undefined);
   const [rev, bump] = useState(0);
   const reload = () => bump((n) => n + 1);
   useEffect(() => {
@@ -377,9 +404,11 @@ export function Access({ me, preset }: { me: Me; preset?: number }) {
           expires?: number;
           signature?: string;
           error?: string;
+          declined?: boolean;
         }>
       ).detail;
       setBusy(0);
+      if (d.declined) return;
       if (d.error) return setError(d.error);
       api(`access/grants/${d.id}/approve`, {
         expires: d.expires,
@@ -414,7 +443,11 @@ export function Access({ me, preset }: { me: Me; preset?: number }) {
   const live = (g: Grant) => !!data && g.expires > data.at;
   const grants = data?.grants ?? [];
   const waiting = grants.filter(
-    (g) => g.incoming && g.status === "pending" && live(g),
+    (g) =>
+      (g.incoming || g.steward) &&
+      g.requester !== me.name &&
+      g.status === "pending" &&
+      live(g),
   );
   const asked = grants.filter(
     (g) => g.requester === me.name && g.status === "pending" && live(g),
@@ -431,7 +464,7 @@ export function Access({ me, preset }: { me: Me; preset?: number }) {
         <div>
           <h1>访问管理</h1>
           <p>
-            谁能访问哪台电脑，由那台电脑自己决定。资源监控在看板，访问权限在这里。
+            有人值守的电脑由本机开关和本机批准决定；设为托管的无人值守电脑，在这里批准。
           </p>
         </div>
         {mine.length > 0 && (
@@ -481,16 +514,47 @@ export function Access({ me, preset }: { me: Me; preset?: number }) {
               <Switch
                 icon={TerminalSquare}
                 label="允许其他设备申请访问本机"
-                hint={
-                  local.policy.remote === "managed"
-                    ? "托管模式：工作区认证的管理者可直接执行命令和 SSH。"
-                    : "命令、终端和 SSH。默认关闭；打开后每次访问仍要在本机批准。"
-                }
+                hint="命令、终端和 SSH。默认关闭。"
                 on={local.policy.remote !== "off"}
                 set={(value) => send({ local: "set", key: "remote", value })}
               />
+              {local.policy.remote !== "off" && (
+                <div
+                  className="access-mode"
+                  role="radiogroup"
+                  aria-label="批准方式"
+                >
+                  {(
+                    [
+                      [
+                        "approve",
+                        "逐次批准",
+                        "有人使用的电脑：每次访问都在本机确认",
+                      ],
+                      [
+                        "managed",
+                        "托管",
+                        "无人值守的云电脑：由主人在工作区批准",
+                      ],
+                    ] as const
+                  ).map(([value, name, hint]) => (
+                    <button
+                      key={value}
+                      role="radio"
+                      aria-checked={local.policy.remote === value}
+                      onClick={() =>
+                        local.policy.remote !== value &&
+                        send({ local: "set", key: "remote", value })
+                      }
+                    >
+                      <b>{name}</b>
+                      <small>{hint}</small>
+                    </button>
+                  ))}
+                </div>
+              )}
               <p className="access-foot">
-                这三个开关只保存在这台电脑上，服务器和其他成员都无法更改。打开时会弹出系统确认。
+                这些开关只保存在这台电脑上，服务器和其他成员都无法更改。打开时需要在本机确认。
               </p>
             </Card>
           ) : (
@@ -522,33 +586,53 @@ export function Access({ me, preset }: { me: Me; preset?: number }) {
               </p>
             </Card>
           )}
-          <Card icon={KeyRound} title="申请访问其他电脑">
-            <RequestForm
-              me={me}
-              fleet={fleet}
-              preset={preset}
-              done={(e) => {
-                setError(e ?? "");
-                reload();
-              }}
-            />
+          <Card
+            icon={KeyRound}
+            title="申请访问其他电脑"
+            action={
+              <button className="ghost" onClick={() => ask(!asking)}>
+                {asking ? "收起" : "新申请"}
+              </button>
+            }
+          >
+            {asking ? (
+              <RequestForm
+                me={me}
+                fleet={fleet}
+                preset={preset}
+                done={(e) => {
+                  setError(e ?? "");
+                  if (!e) ask(false);
+                  reload();
+                }}
+              />
+            ) : (
+              <p className="access-empty">
+                需要临时操作别人的电脑时在这里申请。你能直接访问的电脑不用申请。
+              </p>
+            )}
           </Card>
         </div>
         <div>
           <Card icon={ShieldCheck} title="待我批准" count={waiting.length}>
             {waiting.map((g) => {
               const onDevice = g.device === here;
+              const unattended =
+                reported(g.device)?.state?.policy.remote === "managed";
               return (
                 <div className="access-request" key={g.id}>
                   <b>
                     {who(g)} 申请「{scopes[g.scope][0]}」
                   </b>
                   <small>
+                    {g.incoming ? "" : `${g.target} 的 `}
                     {g.device_label} · {minutes(g.seconds)} · {when(g.created)}
                   </small>
                   <p>{g.reason}</p>
                   <div className="row">
-                    {onDevice || g.scope === "view" ? (
+                    {onDevice ||
+                    unattended ||
+                    (g.incoming && g.scope === "view") ? (
                       <button
                         className="primary"
                         disabled={busy === g.id}

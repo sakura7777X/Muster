@@ -27,6 +27,7 @@ export type Me = {
     city?: string;
     note: string;
     icon: string;
+    avatar?: string | null;
     member: string;
     seen: number;
     version: string;

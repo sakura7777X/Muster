@@ -69,6 +69,50 @@ pub async fn save(State(app): State<App>, h: HeaderMap, Json(edit): Json<Edit>) 
     Ok(Json(result))
 }
 
+/// The owner dresses any computer of the workspace, as with its name and note.
+pub async fn device(
+    State(app): State<App>,
+    h: HeaderMap,
+    Path(id): Path<i64>,
+    Json(edit): Json<Edit>,
+) -> Data {
+    let result = app
+        .db
+        .run(move |db| {
+            let me = actor(db, &h)?;
+            if !me.owner {
+                return Err(MISSING);
+            }
+            let pixels = match edit {
+                Edit::Pixels(p) => Some(p),
+                Edit::Reset => None,
+            };
+            once(db, &me.name, key(&h)?, ("device_avatar", id, &pixels), || {
+                db.query_row("SELECT 1 FROM devices WHERE id=? AND active=1", [id], |_| {
+                    Ok(())
+                })?;
+                let revision = if let Some(raw) = &pixels {
+                    let image = encode(raw)?;
+                    let rev = Uuid::new_v4().to_string();
+                    db.execute(
+                        "INSERT INTO device_avatars(device,revision,image) VALUES(?,?,?)
+                         ON CONFLICT(device) DO UPDATE SET revision=excluded.revision,image=excluded.image",
+                        params![id, rev, image],
+                    )?;
+                    Some(rev)
+                } else {
+                    db.execute("DELETE FROM device_avatars WHERE device=?", [id])?;
+                    None
+                };
+                audit(db, &me.name, "device_avatar", id)?;
+                Ok(json!({"revision":revision}))
+            })
+        })
+        .await?;
+    let _ = app.events.send(Change::Device(id));
+    Ok(Json(result))
+}
+
 pub async fn read(
     State(app): State<App>,
     h: HeaderMap,
@@ -80,7 +124,9 @@ pub async fn read(
             let me = super::auth::passive_actor(db, &h)?;
             Ok(db.query_row(
                 "SELECT a.image FROM avatars a JOIN roster r ON a.member=r.member
-             WHERE r.viewer=? AND a.revision=?",
+                 WHERE r.viewer=?1 AND a.revision=?2
+                 UNION ALL SELECT a.image FROM device_avatars a JOIN devices d ON d.id=a.device
+                 JOIN roster r ON d.member=r.member WHERE r.viewer=?1 AND a.revision=?2",
                 params![me.name, revision.to_string()],
                 |r| r.get::<_, Vec<u8>>(0),
             )?)

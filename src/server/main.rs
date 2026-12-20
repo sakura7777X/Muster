@@ -331,6 +331,10 @@ async fn main() -> Result<()> {
         .route("/admin/overview", get(manage::overview))
         .route("/admin/{action}", post(manage::act))
         .route("/devices/{id}/profile", post(feed::profile))
+        .route(
+            "/devices/{id}/avatar",
+            post(avatar::device).layer(DefaultBodyLimit::max(140_000)),
+        )
         .route("/messages", get(feed::messages))
         .route("/projects", post(feed::project))
         .route("/read", post(feed::read))

@@ -113,24 +113,26 @@ fn permit(
         _ => match o.grant {
             // An approval counts only if this machine recorded it, for this member and this
             // requesting computer, and that computer signed exactly this session.
-            Some(id) => {
-                let g = approvals
-                    .find(id)
-                    .filter(|g| {
-                        g.requester == o.from.member && covers(&g.scope, scope) && g.expires > now()
-                    })
-                    .ok_or("local_approval_required")?;
-                let input = session_input(site, &o.session, id, device, &o.kind, &o.args);
-                if g.device == o.from.device
-                    && o.signature
-                        .as_deref()
-                        .is_some_and(|s| verify(&g.key, &input, s))
-                {
-                    Ok(scope)
-                } else {
-                    Err("bad_signature")
+            Some(id) => match approvals.find(id) {
+                Some(g) => {
+                    let input = session_input(site, &o.session, id, device, &o.kind, &o.args);
+                    if g.requester == o.from.member
+                        && covers(&g.scope, scope)
+                        && g.expires > now()
+                        && g.device == o.from.device
+                        && o.signature
+                            .as_deref()
+                            .is_some_and(|s| verify(&g.key, &input, s))
+                    {
+                        Ok(scope)
+                    } else {
+                        Err("bad_signature")
+                    }
                 }
-            }
+                // An unattended machine takes approvals given in the workspace.
+                None if policy.remote == Remote::Managed => Ok(scope),
+                None => Err("local_approval_required"),
+            },
             None if policy.remote == Remote::Managed => Ok(scope),
             None => Err("local_approval_required"),
         },
@@ -153,8 +155,9 @@ fn enforce(shared: &Shared, policy: &LocalPolicy, approvals: &Approvals) {
             }
             _ => match s.grant {
                 _ if policy.remote == Remote::Off => true,
+                _ if policy.remote == Remote::Managed => false,
                 Some(id) => approvals.find(id).is_none(),
-                None => policy.remote != Remote::Managed,
+                None => true,
             },
         })
         .map(|(id, _)| id.clone())

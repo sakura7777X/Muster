@@ -56,8 +56,11 @@ pub fn rights(db: &Connection, who: &str, device: i64) -> Result<Rights> {
     let same = owner == who;
     let peer = |role: &str| matches!(role, "owner" | "chief" | "agent");
     let manages = mine == "agent" && role == "restricted" && manager.as_deref() == Some(who);
+    // The workspace owner reaches every machine that is not a person's own; whether an
+    // unattended machine honours that is still its local `managed` setting.
     let control = same
         || manages
+        || (mine == "owner" && role != "owner")
         || (mine == "chief" && matches!(role.as_str(), "chief" | "agent" | "dropzone"));
     Ok(Rights {
         view: control || mine == "owner",
@@ -321,6 +324,9 @@ pub async fn decide(
 ) -> Data {
     let Json(body) = body.unwrap_or_default();
     let site = app.site.clone();
+    // Unattended machines in `managed` mode take the workspace's word, so their requests
+    // can be decided from any session of someone who already administers them.
+    let unattended = app.hub().unattended();
     let (device, status) = app
         .db
         .run(move |db| {
@@ -350,15 +356,19 @@ pub async fn decide(
             )?;
             let target = g.owner == me.name;
             let device = g.terms.target;
+            let steward = target || rights(db, &me.name, device).is_ok_and(|r| r.control);
             let status = match (op.as_str(), g.status.as_str()) {
-                ("approve", "pending") if target => {
+                ("approve", "pending") if steward => {
                     let at: i64 = db.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
                     let expires = match (body.signature, body.expires) {
                         // Looking at load and processes may be approved from any of the
                         // owner's sessions. The machine still decides whether it reports.
-                        (None, None) if g.terms.scope == "view" => at + g.seconds,
+                        (None, None) if g.terms.scope == "view" && target => at + g.seconds,
+                        (None, None) if unattended.contains(&device) => at + g.seconds,
                         (Some(signature), Some(expires))
-                            if (at as u64..=(at + g.seconds + 300) as u64).contains(&expires) =>
+                            if target
+                                && (at as u64..=(at + g.seconds + 300) as u64)
+                                    .contains(&expires) =>
                         {
                             g.terms.expires = expires;
                             if !verify(&g.credential, &g.terms.input(&site), &signature) {
@@ -378,9 +388,9 @@ pub async fn decide(
                     )?;
                     "approved"
                 }
-                ("deny", "pending") if target => "denied",
+                ("deny", "pending") if steward => "denied",
                 ("revoke", "pending" | "approved")
-                    if target || g.terms.requester == me.name || me.owner =>
+                    if steward || g.terms.requester == me.name || me.owner =>
                 {
                     "revoked"
                 }
@@ -471,6 +481,7 @@ pub fn overview(db: &Connection, me: &Actor) -> Result<Value> {
             Ok(json!({"id":r.get::<_,i64>(0)?,"requester":r.get::<_,String>(1)?,"from":from,
                 "from_label":label(db,from)?,"key":r.get::<_,String>(3)?,"device":device,
                 "device_label":label(db,device)?,"incoming":target==me.name,"target":target,
+                "steward":target==me.name||rights(db,&me.name,device).is_ok_and(|r|r.control),
                 "scope":r.get::<_,String>(6)?,"reason":r.get::<_,String>(7)?,"seconds":r.get::<_,i64>(8)?,
                 "status":r.get::<_,String>(9)?,"created":r.get::<_,i64>(10)?,"expires":r.get::<_,i64>(11)?,
                 "decided":r.get::<_,Option<i64>>(12)?}))

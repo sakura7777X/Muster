@@ -127,6 +127,7 @@
 }
 .access-switch button {
   flex: none;
+  justify-content: flex-start;
   width: 42px;
   height: 24px;
   padding: 2px;
@@ -413,5 +414,33 @@
   }
   .access-title {
     flex-direction: column;
+  }
+}
+
+.access-mode {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin: 0 0 12px 30px;
+}
+.access-mode button {
+  display: grid;
+  justify-content: stretch;
+  justify-items: start;
+  gap: 2px;
+  padding: 9px 12px;
+  text-align: left;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  background: var(--surface-1);
+}
+.access-mode [aria-checked="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+@media (max-width: 520px) {
+  .access-mode {
+    grid-template-columns: 1fr;
+    margin-left: 0;
   }
 }

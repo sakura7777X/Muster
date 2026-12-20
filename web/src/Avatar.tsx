@@ -5,7 +5,16 @@ import {
   useRef,
   useState,
 } from "react";
-import { ImagePlus, Minus, Plus, RotateCcw } from "lucide-react";
+import {
+  Globe2,
+  ImagePlus,
+  Laptop,
+  Minus,
+  Plus,
+  RotateCcw,
+  Server,
+  Smartphone,
+} from "lucide-react";
 import { api, describe, type Me } from "./api";
 import { Modal } from "./Dialogs";
 import "./avatar.css";
@@ -31,6 +40,33 @@ export function Avatar({ name }: { name: string }) {
         initial
       )}
     </span>
+  );
+}
+
+type Device = Me["devices"][number];
+/** A computer's picture: the one its owner chose, else an icon for what it is. */
+export function DeviceMark({ device: d }: { device?: Device }) {
+  const [failed, setFailed] = useState<string>();
+  const Icon =
+    !d || d.icon === "server"
+      ? Server
+      : d.icon === "phone" || /iPhone|Android/.test(d.enrolled_label)
+        ? Smartphone
+        : d.kind === "web" || d.icon === "globe"
+          ? Globe2
+          : Laptop;
+  return (
+    <div className="node-mark" aria-hidden>
+      {d?.avatar && d.avatar !== failed ? (
+        <img
+          src={`./api/v1/avatars/${encodeURIComponent(d.avatar)}`}
+          alt=""
+          onError={() => setFailed(d.avatar!)}
+        />
+      ) : (
+        <Icon />
+      )}
+    </div>
   );
 }
 
@@ -61,14 +97,31 @@ function pixels(canvas: HTMLCanvasElement) {
 
 export function AvatarEditor({
   me,
+  device,
   close,
   saved,
 }: {
   me: Me;
+  /** Edit this computer's picture instead of the member's own. */
+  device?: Device;
   close: () => void;
   saved: () => void;
 }) {
-  const existing = typeof me.avatars?.[me.name] === "string";
+  const existing = device
+    ? !!device.avatar
+    : typeof me.avatars?.[me.name] === "string";
+  const current = device ? (
+    <DeviceMark device={device} />
+  ) : (
+    <Avatar name={me.name} />
+  );
+  const blank = device ? (
+    <DeviceMark device={{ ...device, avatar: null }} />
+  ) : (
+    <Portraits value={{}}>
+      <Avatar name={me.name} />
+    </Portraits>
+  );
   const [image, setImage] = useState<HTMLImageElement>();
   const [crop, setCrop] = useState(center);
   const [busy, setBusy] = useState(false);
@@ -135,7 +188,7 @@ export function AvatarEditor({
     setError("");
     try {
       await api(
-        "me/avatar",
+        device ? `devices/${device.id}/avatar` : "me/avatar",
         reset ? "reset" : { pixels: pixels(canvas.current!) },
       );
       saved();
@@ -145,7 +198,7 @@ export function AvatarEditor({
     }
   }
   return (
-    <Modal heading="更换头像" close={close} busy={busy}>
+    <Modal heading={device ? "设备头像" : "更换头像"} close={close} busy={busy}>
       <section
         className="avatar-editor"
         onDragOver={(e) => e.preventDefault()}
@@ -207,22 +260,18 @@ export function AvatarEditor({
               disabled={busy}
               onClick={() => picker.current?.click()}
             >
-              {reset ? (
-                <Portraits value={{}}>
-                  <Avatar name={me.name} />
-                </Portraits>
-              ) : (
-                <Avatar name={me.name} />
-              )}
+              {reset ? blank : current}
             </button>
           )}
-          <b>{me.name}</b>
+          <b>{device?.label ?? me.name}</b>
           <p>
             {image
               ? "拖动照片调整位置，滑动缩放"
               : reset
                 ? "保存后恢复默认头像"
-                : "照片将同步到使用这个账号的所有设备"}
+                : device
+                  ? "能看到这台设备的成员都会看到这张图"
+                  : "照片将同步到使用这个账号的所有设备"}
           </p>
         </div>
         {image && (

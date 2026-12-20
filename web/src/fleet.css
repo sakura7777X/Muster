@@ -178,6 +178,57 @@
   display: grid;
   place-items: center;
 }
+.node-mark {
+  overflow: hidden;
+}
+.node-mark img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.node-mark svg {
+  width: 19px;
+  height: 19px;
+}
+.device-portrait {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  margin-bottom: 4px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--surface-1);
+}
+.device-portrait .node-mark {
+  width: 52px;
+  height: 52px;
+  border-radius: 16px;
+}
+.device-portrait > div:nth-child(2) {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+  text-align: left;
+}
+.device-portrait b {
+  font-size: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.portrait-stage .node-mark {
+  width: clamp(104px, 24dvh, 160px);
+  height: clamp(104px, 24dvh, 160px);
+  margin-bottom: 10px;
+  border-radius: 30%;
+  box-shadow: var(--shadow-card);
+}
+.portrait-stage .node-mark svg {
+  width: 44%;
+  height: 44%;
+}
 .node-card .node-mark svg {
   width: 19px;
   height: 19px;

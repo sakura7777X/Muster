@@ -135,6 +135,48 @@ fn a_machine_is_closed_until_its_own_switches_open_it() {
             .contains("approve first")
     );
     assert!(site.fails("bob", &["ps", "bee"]).contains("approve first"));
+    // bee is unattended (`managed`): the owner reaches it directly and approves others'
+    // requests from the workspace. The requester cannot approve itself.
+    assert!(
+        site.output("owner", &["exec", "bee", "--", "echo", "ok"])
+            .status
+            .success()
+    );
+    let id = site.run(
+        "bob",
+        &[
+            "access",
+            "request",
+            "bee",
+            "--scope",
+            "exec",
+            "--reason",
+            "pair",
+            "--minutes",
+            "5",
+        ],
+    )["id"]
+        .as_i64()
+        .unwrap()
+        .to_string();
+    assert!(
+        site.fails("bob", &["access", "approve", &id])
+            .contains("Approve on the machine")
+    );
+    assert_eq!(
+        site.run("owner", &["access", "approve", &id])["status"],
+        "approved"
+    );
+    let out = site.output("bob", &["exec", "bee", "--", "echo", "via-workspace"]);
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("via-workspace"),
+        "{out:?}"
+    );
+    site.run("owner", &["access", "revoke", &id]);
+    assert!(
+        site.fails("bob", &["exec", "bee", "--", "echo", "hi"])
+            .contains("approve first")
+    );
     // The restricted machine cannot even name its manager's peers, or use its manager's folder.
     assert!(
         site.fails("cee", &["exec", "bob", "--", "echo", "hi"])
