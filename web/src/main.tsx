@@ -21,6 +21,7 @@ import {
   Layers,
   LayoutDashboard,
   LogOut,
+  LockKeyhole,
   Monitor,
   Paperclip,
   Plus,
@@ -51,6 +52,7 @@ import { Frame } from "./Frame";
 import { DropFiles } from "./DropFiles";
 import { DeviceList, Statistics, EmptyArt } from "./Dashboard";
 import { Avatar, Card } from "./Message";
+import { SpaceComposer } from "./SpaceComposer";
 import "./style.css";
 
 const nav = {
@@ -89,7 +91,9 @@ function App() {
   const [page, setPage] = useState<Page | null>(null);
   const [signedOut, setSignedOut] = useState(false);
   const [expired, setExpired] = useState(false);
+  const [locked, setLocked] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  const [composerEpoch, setComposerEpoch] = useState(0);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [syncing, setSyncing] = useState(false);
@@ -116,10 +120,11 @@ function App() {
     setError("");
     window.scrollTo({ top: 0 });
   }
-  function reset(sessionExpired: boolean) {
+  function reset(sessionExpired: boolean, pinOnly = false) {
     setMe(null);
     setSignedOut(true);
     setExpired(sessionExpired);
+    setLocked(pinOnly);
     setModal(null);
     setKeyOpen(false);
     go(empty);
@@ -133,6 +138,45 @@ function App() {
       else setNotice(describe(e));
     }
   }
+  const browserDevice = me && !me.desktop ? me.device : null;
+  useEffect(() => {
+    if (signedOut) return;
+    const lock = () => reset(false, true);
+    window.addEventListener("muster-locked", lock);
+    if (!browserDevice)
+      return () => window.removeEventListener("muster-locked", lock);
+    let last = 0;
+    let masked = false;
+    const mask = () => {
+      masked = true;
+      lock();
+    };
+    let timer = window.setTimeout(mask, 1800_000);
+    const activity = (event: Event) => {
+      if (!event.isTrusted || document.hidden || Date.now() - last < 30000)
+        return;
+      last = Date.now();
+      api("web/activity", {})
+        .then(() => {
+          if (!masked) {
+            clearTimeout(timer);
+            timer = window.setTimeout(mask, 1800_000);
+          }
+        })
+        .catch((e) => {
+          if (!masked && e instanceof ApiError && e.status === 401) reset(true);
+        });
+    };
+    const events = ["pointerdown", "keydown", "wheel"] as const;
+    for (const name of events)
+      window.addEventListener(name, activity, { passive: true });
+    return () => {
+      masked = true;
+      clearTimeout(timer);
+      for (const name of events) window.removeEventListener(name, activity);
+      window.removeEventListener("muster-locked", lock);
+    };
+  }, [browserDevice, signedOut]);
   useEffect(() => {
     if (signedOut) return;
     let running = false;
@@ -171,6 +215,7 @@ function App() {
       } catch (e) {
         if (signal.aborted && signal.reason !== "timeout") return;
         if (e instanceof ApiError && e.status === 401) reset(!!me);
+        else if (e instanceof ApiError && e.status === 423) reset(false, true);
         else {
           setError(describe(e));
           if (e instanceof ApiError && e.status === 404) setPage(null);
@@ -197,10 +242,14 @@ function App() {
   if (signedOut)
     return (
       <Login
+        key={locked ? "unlock" : "bind"}
+        locked={locked}
+        onRebind={() => reset(false)}
         expired={expired}
         onLogin={() => {
           setSignedOut(false);
           setExpired(false);
+          setLocked(false);
           reload();
         }}
       />
@@ -222,7 +271,11 @@ function App() {
 
   const unread = me.spaces.reduce((n, s) => n + s.unread, 0);
   const thisDevice = me.devices.find((d) => d.id === me.device);
-  const dropSpace = current ?? me.spaces.find((s) => s.kind === "personal");
+  const dropSpace =
+    current ??
+    (me.spaces.length === 1
+      ? me.spaces[0]
+      : me.spaces.find((s) => s.kind === "personal"));
   const available = !error;
   const showKey = () => {
     setMenu(false);
@@ -249,6 +302,7 @@ function App() {
       kind: "post",
       space:
         loc.space ??
+        (me.spaces.length === 1 ? me.spaces[0].id : undefined) ??
         (isFiles
           ? me.spaces.find((s) => s.kind === "personal")?.id
           : undefined),
@@ -256,6 +310,7 @@ function App() {
   const project = () => setModal({ kind: "project" });
   const done = (space: number) => {
     setModal(null);
+    setComposerEpoch((n) => n + 1);
     go({ section: "inbox", space });
     setNotice("已保存到会话");
   };
@@ -308,14 +363,16 @@ function App() {
     <div className="spaces">
       <div className="between">
         <h3>协作空间</h3>
-        <button
-          className="icon"
-          onClick={project}
-          title="新建项目"
-          aria-label="新建项目"
-        >
-          <FolderPlus />
-        </button>
+        {me.can_project && (
+          <button
+            className="icon"
+            onClick={project}
+            title="新建项目"
+            aria-label="新建项目"
+          >
+            <FolderPlus />
+          </button>
+        )}
       </div>
       {me.spaces.map((s) => (
         <button
@@ -323,7 +380,7 @@ function App() {
           className={s.id === loc.space ? "active" : ""}
           onClick={() => openSpace(s.id)}
         >
-          {s.kind === "dm" ? (
+          {s.kind === "dm" || s.kind === "box" ? (
             <Avatar name={s.members.find((m) => m !== me.name) ?? "?"} />
           ) : s.kind === "public" ? (
             <Globe />
@@ -389,6 +446,23 @@ function App() {
             <span className="server-name">{location.hostname}</span>
           </div>
           <div className="row">
+            {!me.desktop && (
+              <button
+                className="icon"
+                aria-label="锁定工作区"
+                title="锁定工作区"
+                onClick={async () => {
+                  try {
+                    await api("web/lock", {});
+                    reset(false, true);
+                  } catch (err) {
+                    setNotice(describe(err));
+                  }
+                }}
+              >
+                <LockKeyhole />
+              </button>
+            )}
             {me.desktop && (
               <button
                 className="key-trigger"
@@ -414,10 +488,12 @@ function App() {
           {menu && (
             <div className="popover satin">
               <strong>{me.name}</strong>
-              <button onClick={project}>
-                <FolderPlus />
-                新建项目
-              </button>
+              {me.can_project && (
+                <button onClick={project}>
+                  <FolderPlus />
+                  新建项目
+                </button>
+              )}
               <button onClick={logout}>
                 <LogOut />
                 退出登录
@@ -450,7 +526,7 @@ function App() {
             </div>
             {!archive && !devices && (
               <div className="row">
-                {home && (
+                {home && me.can_project && (
                   <button className="ghost new-project" onClick={project}>
                     <FolderPlus />
                     新建项目
@@ -490,7 +566,7 @@ function App() {
           {home && <Statistics me={me} unread={unread} go={go} />}
           {devices ? (
             <section className="devices">
-              <DeviceList me={me} revoke={revoke} />
+              <DeviceList me={me} revoke={revoke} saved={reload} />
             </section>
           ) : (
             <div className={home ? "layout" : "layout wide"}>
@@ -560,7 +636,7 @@ function App() {
                           <Search />
                         </button>
                       </form>
-                      {!archive && (
+                      {!archive && me.can_project && (
                         <button
                           className="mobile icon"
                           aria-label="添加项目"
@@ -668,6 +744,18 @@ function App() {
                     更早的记录
                   </button>
                 )}
+                {current &&
+                  section === "inbox" &&
+                  !loc.thread &&
+                  !loc.before && (
+                    <SpaceComposer
+                      key={`${current.id}:${composerEpoch}`}
+                      me={me}
+                      space={current}
+                      expand={setModal}
+                      sent={reload}
+                    />
+                  )}
               </section>
               {home && (
                 <aside className="secondary">
@@ -726,7 +814,7 @@ function App() {
                     {me.members.slice(0, 5).map((name) => {
                       const dm = me.spaces.find(
                         (s) =>
-                          s.kind === "dm" &&
+                          (s.kind === "dm" || s.kind === "box") &&
                           s.members.includes(name) &&
                           name !== me.name,
                       );
@@ -778,12 +866,12 @@ function App() {
               ? "当前页面不能添加附件"
               : `松开添加到「${dropSpace ? title(dropSpace, me) : "新消息"}」，确认后发送`
           }
-          receive={(file) => {
+          receive={(files) => {
             if (keyOpen || archive) {
               setNotice("请在工作台、收件箱或文件库添加附件");
               return;
             }
-            setModal({ kind: "post", file, space: dropSpace?.id });
+            setModal({ kind: "post", files, space: dropSpace?.id });
           }}
         />
       )}

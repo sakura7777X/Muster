@@ -1,0 +1,15 @@
+{
+  "id": "./",
+  "name": "Muster",
+  "short_name": "Muster",
+  "lang": "zh-CN",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#211e1b",
+  "theme_color": "#211e1b",
+  "icons": [
+    { "src": "./touch-icon.png", "sizes": "180x180", "type": "image/png" },
+    { "src": "./mark.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}

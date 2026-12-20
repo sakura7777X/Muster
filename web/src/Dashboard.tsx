@@ -6,11 +6,14 @@ import {
   Laptop,
   Mail,
   Monitor,
+  Pencil,
+  Server,
   Search,
   Smartphone,
   Users,
 } from "lucide-react";
-import { when, type Me } from "./api";
+import { api, describe, when, type Me } from "./api";
+import { Modal } from "./Dialogs";
 
 export function Statistics({
   me,
@@ -74,16 +77,21 @@ export function DeviceList({
   me,
   compact = false,
   revoke,
+  saved,
 }: {
   me: Me;
   compact?: boolean;
   revoke?: (id: number) => void;
+  saved?: () => void;
 }) {
   const [q, setQ] = useState("");
+  const [editing, setEditing] = useState<Me["devices"][number] | null>(null);
   const rows = compact
     ? me.devices.slice(0, 4)
     : me.devices.filter((d) =>
-        `${d.member} ${d.label}`.toLowerCase().includes(q.toLowerCase().trim()),
+        `${d.member} ${d.enrolled_label} ${d.label} ${d.note}`
+          .toLowerCase()
+          .includes(q.toLowerCase().trim()),
       );
   return (
     <>
@@ -101,11 +109,15 @@ export function DeviceList({
       <div className={compact ? "compact-list" : "device-grid"}>
         {rows.map((d) => {
           const here = d.id === me.device;
-          const Icon = /iPhone|Android/.test(d.label)
-            ? Smartphone
-            : d.kind === "web"
-              ? Globe
-              : Laptop;
+          const Icon =
+            { server: Server, phone: Smartphone, laptop: Laptop, globe: Globe }[
+              d.icon as "server" | "phone" | "laptop" | "globe"
+            ] ??
+            (/iPhone|Android/.test(d.enrolled_label)
+              ? Smartphone
+              : d.kind === "web"
+                ? Globe
+                : Laptop);
           const canUnbind =
             me.desktop && revoke && d.kind === "web" && d.member === me.name;
           return (
@@ -123,6 +135,7 @@ export function DeviceList({
                       ? "桌面端"
                       : "客户端"}
                 </small>
+                {!compact && d.note && <p className="device-note">{d.note}</p>}
               </div>
               {here && <span className="tag">当前</span>}
               {compact ? (
@@ -130,6 +143,14 @@ export function DeviceList({
               ) : (
                 <footer>
                   <span>最近使用 {when(d.seen)}</span>
+                  {me.owner && (
+                    <button
+                      aria-label={`编辑设备 ${d.label}`}
+                      onClick={() => setEditing(d)}
+                    >
+                      <Pencil size={14} /> 编辑
+                    </button>
+                  )}
                   {canUnbind ? (
                     <button onClick={() => revoke(d.id)}>解除绑定</button>
                   ) : (
@@ -142,7 +163,97 @@ export function DeviceList({
         })}
         {!rows.length && <p>没有匹配的设备</p>}
       </div>
+      {editing && (
+        <ProfileEditor
+          device={editing}
+          close={() => setEditing(null)}
+          saved={() => {
+            setEditing(null);
+            saved?.();
+          }}
+        />
+      )}
     </>
+  );
+}
+
+function ProfileEditor({
+  device: d,
+  close,
+  saved,
+}: {
+  device: Me["devices"][number];
+  close: () => void;
+  saved: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  return (
+    <Modal heading="设备资料" busy={busy} close={close}>
+      <form
+        onSubmit={async (e) => {
+          e.preventDefault();
+          const f = new FormData(e.currentTarget);
+          setBusy(true);
+          setError("");
+          try {
+            await api(`devices/${d.id}/profile`, Object.fromEntries(f));
+            saved();
+          } catch (err) {
+            setError(describe(err));
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        <fieldset disabled={busy}>
+          <p>
+            登记名：{d.enrolled_label} · 属于 {d.member}
+            。资料仅对能看见此设备的成员展示。
+          </p>
+          <label>
+            显示名称
+            <input
+              name="display_name"
+              maxLength={64}
+              defaultValue={d.label === d.enrolled_label ? "" : d.label}
+              placeholder={d.enrolled_label}
+            />
+          </label>
+          <label>
+            备注
+            <input
+              name="note"
+              maxLength={200}
+              defaultValue={d.note}
+              placeholder="例如：悉尼构建机"
+            />
+          </label>
+          <label>
+            设备图标
+            <select name="icon" defaultValue={d.icon}>
+              {Object.entries({
+                auto: "自动识别",
+                server: "服务器",
+                laptop: "电脑",
+                phone: "手机",
+                globe: "浏览器",
+              }).map(([k, v]) => (
+                <option key={k} value={k}>
+                  {v}
+                </option>
+              ))}
+            </select>
+          </label>
+          {error && (
+            <p role="alert" className="error">
+              {error}
+            </p>
+          )}
+          <button className="primary">{busy ? "保存中…" : "保存资料"}</button>
+        </fieldset>
+      </form>
+    </Modal>
   );
 }
 

@@ -5,12 +5,12 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use muster::{digest, private_dir};
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use serde_json::json;
 use uuid::Uuid;
 
 use super::{
-    Command,
+    Command, Role,
     auth::secret,
     browser,
     db::{self, audit, rows},
@@ -26,7 +26,42 @@ pub fn server_lock(root: &Path) -> Result<File> {
     Ok(guard)
 }
 
-fn create(db: &Connection, name: &str, owner: bool) -> Result<()> {
+fn manager_ok(db: &Connection, manager: &str) -> Result<()> {
+    ensure!(
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM members WHERE name=? AND role='agent' AND enabled=1)",
+            [manager],
+            |r| r.get::<_, bool>(0)
+        )?,
+        "Manager must be an enabled standard agent"
+    );
+    Ok(())
+}
+
+fn new_box(db: &Connection, name: &str, manager: &str) -> Result<()> {
+    db.execute(
+        "INSERT INTO spaces(kind,title,creator) VALUES('box',?,?)",
+        params![format!("{manager} / {name}"), manager],
+    )?;
+    db.execute(
+        "INSERT INTO participants(space,member) VALUES(?1,?2),(?1,?3)",
+        params![db.last_insert_rowid(), name, manager],
+    )?;
+    Ok(())
+}
+
+fn revoke_member(db: &Connection, member: &str) -> Result<()> {
+    db.execute("UPDATE devices SET active=0 WHERE member=?", [member])?;
+    db.execute(
+        "DELETE FROM sessions WHERE device IN (SELECT id FROM devices WHERE member=?)",
+        [member],
+    )?;
+    db.execute("DELETE FROM invitations WHERE member=?", [member])?;
+    db.execute("DELETE FROM browser_keys WHERE member=?", [member])?;
+    Ok(())
+}
+
+fn create(db: &Connection, name: &str, role: &str, manager: Option<&str>) -> Result<()> {
     ensure!(
         (1..=32).contains(&name.chars().count())
             && name
@@ -34,10 +69,39 @@ fn create(db: &Connection, name: &str, owner: bool) -> Result<()> {
                 .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-')),
         "Use letters, digits, underscores or hyphens"
     );
+    ensure!(
+        (role == "restricted") == manager.is_some(),
+        "Only restricted members must specify --manager"
+    );
+    if let Some(peer) = manager {
+        manager_ok(db, peer)?;
+    }
     db.execute(
-        "INSERT INTO members(name,uid,owner) VALUES(?,?,?)",
-        params![name, Uuid::new_v4().to_string(), owner],
+        "INSERT INTO members(name,uid,owner,role,manager) VALUES(?,?,?,?,?)",
+        params![
+            name,
+            Uuid::new_v4().to_string(),
+            role == "owner",
+            role,
+            manager
+        ],
     )?;
+    audit(
+        db,
+        "local",
+        if role == "owner" { "init" } else { "add" },
+        format!("{name}:{role}"),
+    )?;
+    if let Some(peer) = manager {
+        return new_box(db, name, peer);
+    }
+    db.execute(
+        "INSERT INTO participants(space,member) SELECT id,? FROM spaces WHERE kind='dropzone'",
+        [name],
+    )?;
+    if role == "dropzone" {
+        return Ok(());
+    }
     db.execute(
         "INSERT INTO participants(space,member) SELECT id,? FROM spaces WHERE kind='public'",
         [name],
@@ -50,9 +114,12 @@ fn create(db: &Connection, name: &str, owner: bool) -> Result<()> {
         "INSERT INTO participants(space,member) VALUES(?,?)",
         params![db.last_insert_rowid(), name],
     )?;
-    for peer in rows(db, "SELECT name FROM members WHERE name<>?", [name], |r| {
-        r.get::<_, String>(0)
-    })? {
+    for peer in rows(
+        db,
+        "SELECT name FROM members WHERE name<>? AND role IN ('owner','chief','agent')",
+        [name],
+        |r| r.get::<_, String>(0),
+    )? {
         db.execute(
             "INSERT INTO spaces(kind,title) VALUES('dm',?)",
             [format!("{peer} / {name}")],
@@ -62,7 +129,6 @@ fn create(db: &Connection, name: &str, owner: bool) -> Result<()> {
             params![db.last_insert_rowid(), peer, name],
         )?;
     }
-    audit(db, "local", if owner { "init" } else { "add" }, name)?;
     Ok(())
 }
 
@@ -75,7 +141,7 @@ pub fn execute(root: &Path, cmd: Command) -> Result<()> {
         private_dir(root)?;
         private_dir(&root.join("objects"))?;
     }
-    let mut conn = db::open(root, init)?;
+    let mut conn = db::open(root, init, false)?;
     if let Command::Backup { destination } = cmd {
         copy_snapshot(root, &destination, false)?;
         audit(&conn, "local", "backup", "verified")?;
@@ -95,12 +161,88 @@ pub fn execute(root: &Path, cmd: Command) -> Result<()> {
             return Ok(());
         }
         Command::Init { owner } => {
-            create(&tx, &owner, true)?;
+            create(&tx, &owner, "owner", None)?;
             invite = Some(owner);
         }
-        Command::Add { member } => {
-            create(&tx, &member, false)?;
+        Command::Add {
+            member,
+            role,
+            manager,
+        } => {
+            create(&tx, &member, role.name(), manager.as_deref())?;
             invite = Some(member);
+        }
+        Command::Reassign { member, manager } => {
+            manager_ok(&tx, &manager)?;
+            let (old, enabled): (String, bool) = tx
+                .query_row(
+                    "SELECT manager,enabled FROM members WHERE name=? AND role='restricted'",
+                    [&member],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .context("Expected a restricted member")?;
+            ensure!(old != manager, "Manager has not changed");
+            let space:i64=tx.query_row("SELECT s.id FROM participants p JOIN spaces s ON s.id=p.space WHERE p.member=? AND s.kind='box'",[&member],|r|r.get(0))?;
+            tx.execute("UPDATE messages SET status='cancelled',version=version+1 WHERE space=? AND status IN ('open','claimed')",[space])?;
+            tx.execute("DELETE FROM participants WHERE space=?", [space])?;
+            revoke_member(&tx, &member)?;
+            tx.execute(
+                "UPDATE members SET manager=? WHERE name=?",
+                params![manager, member],
+            )?;
+            new_box(&tx, &member, &manager)?;
+            audit(
+                &tx,
+                "local",
+                "reassign",
+                format!("{member}:{old}->{manager}"),
+            )?;
+            if enabled {
+                invite = Some(member);
+            }
+        }
+        Command::SetRole { member, role } => {
+            ensure!(
+                matches!(role, Role::Agent | Role::Chief),
+                "Use a separate identity for restricted or dropzone members"
+            );
+            ensure!(tx.execute("UPDATE members SET role=?1 WHERE name=?2 AND role IN ('agent','chief') AND (role=?1 OR NOT EXISTS(SELECT 1 FROM members WHERE manager=?2))",params![role.name(),member])?==1,"Expected an agent or chief without dependent boxes");
+            audit(
+                &tx,
+                "local",
+                "set_role",
+                format!("{member}:{}", role.name()),
+            )?;
+        }
+        Command::Members => {
+            for row in rows(
+                &tx,
+                "SELECT name,role,manager,enabled FROM members ORDER BY name",
+                [],
+                |r| {
+                    Ok(json!({
+                        "name":r.get::<_,String>(0)?,"role":r.get::<_,String>(1)?,"manager":r.get::<_,Option<String>>(2)?,"enabled":r.get::<_,bool>(3)?
+                    }))
+                },
+            )? {
+                println!("{row}");
+            }
+        }
+        Command::Unban { ip, device } => {
+            if let Some(ip) = ip {
+                let ip = ip.to_canonical().to_string();
+                tx.execute("DELETE FROM login_limits WHERE ip=?", [&ip])?;
+                audit(&tx, "local", "unban_ip", ip)?;
+            } else if let Some(device) = device {
+                ensure!(
+                    tx.execute(
+                        "UPDATE devices SET pin_failures=0 WHERE id=? AND kind='web' AND active=1",
+                        [device]
+                    )? == 1,
+                    "No active browser device"
+                );
+                audit(&tx, "local", "unban_device", device)?;
+            }
         }
         Command::Invite { member } => invite = Some(member),
         Command::Revoke { device } => {
@@ -115,6 +257,26 @@ pub fn execute(root: &Path, cmd: Command) -> Result<()> {
         }
         Command::Recover { ref member } | Command::Disable { ref member } => {
             let recover = matches!(cmd, Command::Recover { .. });
+            if recover {
+                let manager: Option<String> =
+                    tx.query_row("SELECT manager FROM members WHERE name=?", [member], |r| {
+                        r.get(0)
+                    })?;
+                if let Some(manager) = manager {
+                    manager_ok(&tx, &manager)?;
+                }
+            } else {
+                for child in rows(
+                    &tx,
+                    "SELECT name FROM members WHERE manager=?",
+                    [member],
+                    |r| r.get::<_, String>(0),
+                )? {
+                    revoke_member(&tx, &child)?;
+                    tx.execute("UPDATE members SET enabled=0 WHERE name=?", [&child])?;
+                    audit(&tx, "local", "disable_dependent", child)?;
+                }
+            }
             ensure!(
                 tx.execute(
                     "UPDATE members SET enabled=? WHERE name=?",
@@ -122,9 +284,7 @@ pub fn execute(root: &Path, cmd: Command) -> Result<()> {
                 )? == 1,
                 "Unknown member"
             );
-            tx.execute("UPDATE devices SET active=0 WHERE member=?", [member])?;
-            tx.execute("DELETE FROM invitations WHERE member=?", [member])?;
-            tx.execute("DELETE FROM browser_keys WHERE member=?", [member])?;
+            revoke_member(&tx, member)?;
             audit(
                 &tx,
                 "local",
@@ -192,7 +352,10 @@ fn copy_snapshot(from: &Path, to: &Path, restore: bool) -> Result<()> {
     }
     let out = staging.path().join("objects");
     private_dir(&out)?;
-    let source = db::open(from, false)?;
+    // Migrate the *copy*, never the historical recovery source.
+    let source =
+        Connection::open_with_flags(from.join("muster.sqlite"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    source.busy_timeout(std::time::Duration::from_secs(5))?;
     let started: i64 = source.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
     if restore {
         ensure!(
@@ -209,7 +372,7 @@ fn copy_snapshot(from: &Path, to: &Path, restore: bool) -> Result<()> {
         staging.path().join("muster.sqlite"),
         rusqlite::backup::NO_PROGRESS,
     )?;
-    let mut snapshot = db::open(staging.path(), false)?;
+    let mut snapshot = db::open(staging.path(), false, false)?;
     let tx = snapshot.transaction()?;
     ensure!(
         tx.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))? == "ok",
@@ -233,7 +396,7 @@ fn copy_snapshot(from: &Path, to: &Path, restore: bool) -> Result<()> {
             "Invalid object: {object}"
         );
     }
-    tx.execute_batch("DELETE FROM sessions; DELETE FROM invitations; DELETE FROM browser_keys;")?;
+    tx.execute_batch("DELETE FROM sessions; DELETE FROM invitations; DELETE FROM browser_keys; DELETE FROM login_limits;")?;
     if restore {
         tx.execute_batch(
             "DELETE FROM metadata WHERE key='backup_only';

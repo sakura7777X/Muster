@@ -5,7 +5,7 @@ export function DropFiles({
   receive,
   hint,
 }: {
-  receive: (file: File) => void;
+  receive: (files: File[]) => void;
   hint: string;
 }) {
   const [over, setOver] = useState(false);
@@ -26,14 +26,16 @@ export function DropFiles({
       if (!data?.types.includes("Files")) return;
       e.preventDefault();
       if (
-        data.files.length !== 1 ||
-        data.items[0]?.webkitGetAsEntry?.()?.isDirectory
+        !data.files.length ||
+        Array.from(data.items).some(
+          (item) => item.webkitGetAsEntry?.()?.isDirectory,
+        )
       ) {
-        setError("一次请拖入一个文件，不支持文件夹。");
+        setError("请选择文件；文件夹请先打包再发送。");
         return;
       }
       setError("");
-      receive(data.files[0]);
+      receive(Array.from(data.files));
     };
     window.addEventListener("dragover", dragging);
     window.addEventListener("dragleave", leave);

@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use url::Url;
 
+mod enrollment;
+pub use enrollment::enroll_device;
+
 pub const MAX_FILE: u64 = 100 * 1024 * 1024;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

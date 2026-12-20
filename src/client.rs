@@ -8,14 +8,10 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand};
 use muster::{
-    Attachment, Identity, MAX_FILE, Post, VERSION, encode, file_digest, private_dir, signing_input,
-    site_url,
+    Attachment, Identity, MAX_FILE, Post, VERSION, enroll_device, file_digest, private_dir,
+    signing_input, site_url,
 };
 use reqwest::{Client, RequestBuilder, Response, multipart::Form, redirect::Policy};
-use ring::{
-    rand::SystemRandom,
-    signature::{Ed25519KeyPair, KeyPair},
-};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
@@ -49,6 +45,16 @@ enum Command {
     Check,
     Status,
     Devices,
+    /// Edit the display profile of an active device (owner only).
+    DeviceProfile {
+        id: i64,
+        #[arg(long, default_value = "")]
+        name: String,
+        #[arg(long, default_value = "")]
+        note: String,
+        #[arg(long, default_value = "auto")]
+        icon: String,
+    },
     Spaces,
     Project {
         title: String,
@@ -215,8 +221,6 @@ async fn enroll(http: &Client, path: &Path, url: &str, label: &str) -> Result<Va
         !path.exists(),
         "Already enrolled; choose a new --home to add a different device"
     );
-    let server = site_url(url)?;
-    let mut file = NamedTempFile::new_in(path.parent().unwrap())?;
     let invite = if io::stdin().is_terminal() {
         rpassword::prompt_password("Invitation: ")?
     } else {
@@ -224,26 +228,7 @@ async fn enroll(http: &Client, path: &Path, url: &str, label: &str) -> Result<Va
         io::stdin().read_line(&mut s)?;
         s
     };
-    let secret = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new())
-        .map_err(|_| anyhow::anyhow!("Key generation failed"))?;
-    let pair = Ed25519KeyPair::from_pkcs8(secret.as_ref())
-        .map_err(|_| anyhow::anyhow!("Invalid device key"))?;
-    let result = request(http.post(format!("{server}/api/v1/enroll")).json(&json!({
-        "invite":invite.trim(),"label":label,"key":encode(pair.public_key()),"version":VERSION
-    })))
-    .await?;
-    let device = number(&result, "device")?;
-    serde_json::to_writer(
-        &mut file,
-        &Identity {
-            server,
-            device,
-            private_key: encode(secret),
-        },
-    )?;
-    file.as_file().sync_all()?;
-    file.persist_noclobber(path)?;
-    Ok(result)
+    enroll_device(http, path, url, label, &invite).await
 }
 
 impl Api {
@@ -428,6 +413,18 @@ impl Api {
             }
             Status => request(self.get("me")).await,
             Devices => Ok(request(self.get("me")).await?["devices"].take()),
+            DeviceProfile {
+                id,
+                name,
+                note,
+                icon,
+            } => {
+                request(
+                    self.post(&format!("devices/{id}/profile"))
+                        .json(&json!({"display_name":name,"note":note,"icon":icon})),
+                )
+                .await
+            }
             Spaces => Ok(request(self.get("me")).await?["spaces"].take()),
             Project { title, member } => {
                 request(
@@ -468,7 +465,7 @@ impl Api {
                         .iter()
                         .find(|s| {
                             if let Some(peer) = &to {
-                                s["kind"] == "dm"
+                                (s["kind"] == "dm" || s["kind"] == "box")
                                     && peer != &me["name"]
                                     && s["members"]
                                         .as_array()

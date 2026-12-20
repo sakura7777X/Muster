@@ -1,7 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-set "MUSTER_DATA=%LOCALAPPDATA%\Muster\trial"
+set "MUSTER_DATA=%LOCALAPPDATA%\Muster\trial-0.2.0"
 set "MUSTER_ORIGIN=http://localhost:8787"
 if not exist "muster-server.exe" goto missing
 if not exist "web\dist\index.html" goto missing

@@ -61,7 +61,7 @@ impl From<serde_json::Error> for Error {
     }
 }
 
-pub fn open(root: &Path, init: bool) -> anyhow::Result<Connection> {
+pub fn open(root: &Path, init: bool, serve_lock_held: bool) -> anyhow::Result<Connection> {
     let path = root.join("muster.sqlite");
     anyhow::ensure!(
         init || path.is_file(),
@@ -70,19 +70,34 @@ pub fn open(root: &Path, init: bool) -> anyhow::Result<Connection> {
     let mut conn = Connection::open(path)?;
     conn.busy_timeout(Duration::from_secs(5))?;
     conn.execute_batch(
-        "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;",
+        "PRAGMA foreign_keys=OFF; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;",
     )?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let version = tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?;
+    let _migration_guard = if version < 3 && !serve_lock_held {
+        Some(super::admin::server_lock(root)?)
+    } else {
+        None
+    };
     match version {
         0 if init => tx.execute_batch(include_str!("schema.sql"))?,
-        1 | 2 => {}
+        1..=3 => {}
         _ => anyhow::bail!("Unsupported database version"),
     }
     if version < 2 {
         tx.execute_batch(include_str!("browser.sql"))?;
     }
+    if version < 3 {
+        // SQLite cannot widen spaces.kind's CHECK in place. Preserve every space ID
+        // while replacing the parent table, then validate its existing children.
+        tx.execute_batch(include_str!("workspace.sql"))?;
+        anyhow::ensure!(
+            !tx.prepare("PRAGMA foreign_key_check")?.exists([])?,
+            "Migration would leave invalid foreign keys"
+        );
+    }
     tx.commit()?;
+    conn.pragma_update(None, "foreign_keys", true)?;
     Ok(conn)
 }
 

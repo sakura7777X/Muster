@@ -1,6 +1,6 @@
 # 01｜给主力 Agent：拿到新 IP 和域名，怎样部署或迁移 Muster
 
-适用：Muster `0.1.0-alpha.4`、Ubuntu 24.04、systemd、Caddy。本文的预编译包是 **Linux x86_64**。这是协作平台，不是 Hive；不安装 EasyTier，也不需要网络根钥匙。给你服务器的 SSH 运维权限，不等于把你的日常 Muster 成员升为主人。
+适用：Muster `0.2.0`、Ubuntu 24.04、systemd、Caddy。本文的预编译包是 **Linux x86_64**。这是协作平台，不是 Hive；不安装 EasyTier，也不需要网络根钥匙。原站原地升级与换机恢复是两件事；前者先读[升级记录](0.2.0.md)。
 
 **先选路线，不要从头一路粘贴：**
 
@@ -124,11 +124,13 @@ SITE=https://muster.example.com
 # 同站点子路径的替代值：SITE=https://example.com/muster
 sudo install -d -m 0755 /etc/systemd/system/muster.service.d
 printf '%s\n' '[Service]' "Environment=MUSTER_ORIGIN=$SITE" \
-  'ExecStart=' 'ExecStart=/opt/muster/muster-server --data /var/lib/muster/workspace serve --web /opt/muster/web/dist' \
+  'ExecStart=' 'ExecStart=/opt/muster/muster-server --data /var/lib/muster/workspace serve --proxy-client-ip --web /opt/muster/web/dist' \
   | sudo tee /etc/systemd/system/muster.service.d/site.conf >/dev/null
 sudo systemctl daemon-reload
 sudo systemctl show muster -p User -p ExecStart    # 应为 muster 用户，且数据路径准确
 ```
+
+`--proxy-client-ip` 适用于本文的同机 Caddy 直连部署。Caddy 必须根据真实连接设置 `X-Forwarded-For`；Muster 只取最后一跳。不开这个开关时不信任转发头、不做 IP 封禁，但网页密钥和设备各自的失败次数仍然生效。不要直接信任 CDN 或客户端自报的地址。
 
 ### 5A. 我要一个新工作区
 

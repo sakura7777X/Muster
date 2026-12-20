@@ -253,6 +253,9 @@ fn insert(db: &Connection, me: &Actor, p: &Post) -> Result<i64> {
         return Err(BAD);
     }
     if let Some(peer) = &p.assign {
+        if me.role == "dropzone" && peer != &me.name {
+            return Err(MISSING);
+        }
         in_space(db, p.space, peer)?;
         db.query_row(
             "SELECT 1 FROM members WHERE name=? AND enabled=1",

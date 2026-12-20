@@ -206,11 +206,58 @@ for (const prefix of ["", "/muster"]) {
       expect(result.items[1].task.status).toBe("done");
       await page.emulateMedia({ colorScheme: "dark" });
       await page.screenshot({ path: info.outputPath("thread.png") });
+      const manifest=await page.locator("link[rel=manifest]").getAttribute("href");
+      const manifestUrl=new URL(manifest!,page.url());
+      const appManifest=await (await page.request.get(manifestUrl.href)).json();
+      expect(new URL(appManifest.start_url,manifestUrl).href).toBe(`${url}/`);
+      expect((await page.request.get(new URL(appManifest.icons[0].src,manifestUrl).href)).ok()).toBeTruthy();
+      await button("锁定工作区").click();
+      await expect(button("解锁工作区")).toBeVisible();
+      expect((await page.request.get(`${url}/api/v1/messages`)).status()).toBe(423);
+      await page.reload();
+      await expect(page.getByLabel("一次性密钥")).toHaveCount(0);
+      await page.getByLabel("PIN 码",{exact:true}).fill(pin);
+      await button("解锁工作区").click();
+      await page.setViewportSize({width:1380,height:860});
+      await button("设备").click();
+      await button("编辑设备 Lin").click();
+      await page.getByLabel("显示名称").fill("Lab workstation");
+      await page.getByLabel("备注").fill("Isolated lab");
+      await button("保存资料").click();
+      await expect(page.getByRole("heading",{name:"Lab workstation"})).toBeVisible();
+      await expect(page.getByText("Isolated lab")).toBeVisible();
+      await page.locator(".spaces button").filter({hasText:"@Lin"}).click();
+      await page.getByLabel("发到 @Lin").fill("inline message");
+      await button("发送消息").click();
+      await expect(page.getByText("inline message",{exact:true})).toBeVisible();
+      await button("附件 / 待办").click();
+      await page.locator('dialog input[type=file]').setInputFiles(["batch-a.txt","batch-b.txt"].map(name=>({name,mimeType:"text/plain",buffer:Buffer.from(name)})));
+      // Lose the response after the last item commits. Retrying must not duplicate it.
+      let posts=0;
+      await page.route("**/api/v1/post",async route=>{
+        if(++posts===2){await route.fetch();await route.abort("failed");}
+        else await route.continue();
+      });
+      await button("发送").click();
+      await expect(button("重试未确认项")).toBeVisible();
+      await button("重试未确认项").click();
+      await expect(page.locator("dialog")).toHaveCount(0);
+      const batch=JSON.parse(cli("Lin",["files"])).items.filter((m:{file:{name:string}})=>m.file.name.startsWith("batch-"));
+      expect(batch).toHaveLength(2);
+      expect(batch[0].reply).toBe(batch[1].id);
       const id = (await (await page.request.get(`${url}/api/v1/me`)).json())
         .device;
       admin("revoke", String(id));
       await page.reload();
       await expect(button("进入工作区")).toBeVisible();
+      admin("add","Guest","--role","restricted","--manager","Lin");
+      execFileSync(server,[...args,"set-pin","Guest"],{input:pin+"\n"});
+      await bind(admin("web-key","Guest"));
+      await expect(page.locator(".spaces button")).toHaveCount(1);
+      await expect(page.locator(".spaces")).toContainText("@Lin");
+      await expect(page.getByRole("button",{name:"新建项目"})).toHaveCount(0);
+      await expect(button("消息查阅")).toHaveCount(0);
+      await expect(page.getByText("inline message")).toHaveCount(0);
       expect(errors).toEqual([]);
     } finally {
       if (child.exitCode === null) {

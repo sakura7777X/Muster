@@ -1,6 +1,6 @@
 use axum::{
     Json,
-    extract::{Query, State},
+    extract::{Path, Query, State},
     http::HeaderMap,
 };
 use muster::{MAX_FILE, VERSION};
@@ -19,19 +19,22 @@ pub fn key(h: &HeaderMap) -> Result<&str> {
 pub async fn overview(State(app): State<App>, h: HeaderMap) -> Data {
     app.db.run(move|db|{
         let me=actor(db,&h)?;
-        let members=rows(db,"SELECT name FROM members WHERE enabled=1 ORDER BY name",[],|r|r.get::<_,String>(0))?;
+        let members=rows(db,"SELECT member FROM roster WHERE viewer=? ORDER BY member",[&me.name],|r|r.get::<_,String>(0))?;
+        let projects=matches!(me.role.as_str(),"owner"|"chief"|"agent");
+        let project_members=if projects { rows(db,"SELECT name FROM members WHERE enabled=1 AND role IN ('owner','chief','agent') ORDER BY name",[],|r|r.get::<_,String>(0))? } else {vec![]};
         let spaces=rows(db,"SELECT s.id,s.kind,s.title,s.creator,
               (SELECT count(*) FROM messages m WHERE m.space=s.id AND m.id>p.last_read AND m.sender<>p.member),
               (SELECT max(id) FROM messages m WHERE m.space=s.id)
             FROM participants p JOIN spaces s ON s.id=p.space WHERE p.member=? ORDER BY 6 DESC,s.id", [&me.name], |r|{
             let id:i64=r.get(0)?;
-            let participants=rows(db,"SELECT member FROM participants WHERE space=? ORDER BY member",[id],|r|r.get::<_,String>(0))?;
+            let participants=rows(db,"SELECT p.member FROM participants p JOIN roster r ON r.member=p.member WHERE p.space=? AND r.viewer=? ORDER BY p.member",params![id,me.name],|r|r.get::<_,String>(0))?;
             Ok(json!({"id":id,"kind":r.get::<_,String>(1)?,"title":r.get::<_,String>(2)?,"creator":r.get::<_,Option<String>>(3)?,
                 "unread":r.get::<_,i64>(4)?,"latest":r.get::<_,Option<i64>>(5)?,"members":participants}))
         })?;
-        let devices=rows(db,"SELECT id,member,label,kind,seen,version FROM devices WHERE (member=? OR ?) AND active=1 ORDER BY seen DESC",params![me.name,me.owner], |r|{
+        let devices=rows(db,"SELECT id,d.member,coalesce(nullif(display_name,''),label),kind,seen,version,label,note,icon FROM devices d JOIN roster r ON r.member=d.member WHERE r.viewer=? AND active=1 ORDER BY seen DESC,id",params![me.name], |r|{
             Ok(json!({"id":r.get::<_,i64>(0)?,"member":r.get::<_,String>(1)?,"label":r.get::<_,String>(2)?,
-                "kind":r.get::<_,String>(3)?,"seen":r.get::<_,i64>(4)?,"version":r.get::<_,String>(5)?}))
+                "kind":r.get::<_,String>(3)?,"seen":r.get::<_,i64>(4)?,"version":r.get::<_,String>(5)?,
+                "enrolled_label":r.get::<_,String>(6)?,"note":r.get::<_,String>(7)?,"icon":r.get::<_,String>(8)?}))
         })?;
         let pending:i64=db.query_row("SELECT count(*) FROM messages m JOIN participants p ON p.space=m.space AND p.member=m.assignee
             WHERE assignee=? AND status IN ('open','claimed')",[&me.name],|r|r.get(0))?;
@@ -41,7 +44,7 @@ pub async fn overview(State(app): State<App>, h: HeaderMap) -> Data {
         }else{None};
         let recovery:Option<i64>=db.query_row("SELECT value FROM metadata WHERE key='restored'",[],|r|r.get(0)).optional()?;
         let snapshot:Option<i64>=db.query_row("SELECT value FROM metadata WHERE key='snapshot'",[],|r|r.get(0)).optional()?;
-        Ok(Json(json!({"name":me.name,"owner":me.owner,"device":me.device,"desktop":me.desktop,"members":members,"devices":devices,
+        Ok(Json(json!({"name":me.name,"owner":me.owner,"role":me.role,"can_project":projects,"project_members":project_members,"device":me.device,"desktop":me.desktop,"members":members,"devices":devices,
             "spaces":spaces,"pending":pending,"max_file":MAX_FILE,"version":VERSION,"storage":storage,
             "restored":recovery,"snapshot":snapshot})))
     }).await
@@ -151,6 +154,7 @@ pub async fn project(State(app): State<App>, h: HeaderMap, Json(req): Json<Proje
     app.db
         .run(move |db| {
             let me = actor(db, &h)?;
+            if matches!(me.role.as_str(),"restricted"|"dropzone") {return Err(MISSING);}
             if let Some(id) = req.id {
                 creator(db, id, &me.name)?
             }
@@ -188,7 +192,7 @@ pub async fn project(State(app): State<App>, h: HeaderMap, Json(req): Json<Proje
                 };
                 for member in req.members.iter().chain([&me.name]) {
                     db.query_row(
-                        "SELECT 1 FROM members WHERE name=? AND enabled=1",
+                        "SELECT 1 FROM members WHERE name=? AND enabled=1 AND role IN ('owner','chief','agent')",
                         [member],
                         |_| Ok(()),
                     )?;
@@ -201,6 +205,55 @@ pub async fn project(State(app): State<App>, h: HeaderMap, Json(req): Json<Proje
                 Ok(json!({"space":id}))
             })?;
             Ok(Json(result))
+        })
+        .await
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Profile {
+    display_name: String,
+    note: String,
+    icon: String,
+}
+
+pub async fn profile(
+    State(app): State<App>,
+    h: HeaderMap,
+    Path(id): Path<i64>,
+    Json(p): Json<Profile>,
+) -> Data {
+    app.db
+        .run(move |db| {
+            let me = actor(db, &h)?;
+            if !me.owner {
+                return Err(MISSING);
+            }
+            if p.display_name.chars().count() > 64
+                || p.note.chars().count() > 200
+                || p.display_name
+                    .chars()
+                    .chain(p.note.chars())
+                    .any(char::is_control)
+                || !matches!(
+                    p.icon.as_str(),
+                    "auto" | "server" | "laptop" | "phone" | "globe"
+                )
+            {
+                return Err(BAD);
+            }
+            let v = once(db, &me.name, key(&h)?, ("device_profile", id, &p), || {
+                if db.execute(
+                    "UPDATE devices SET display_name=?,note=?,icon=? WHERE id=? AND active=1",
+                    params![p.display_name.trim(), p.note.trim(), p.icon, id],
+                )? != 1
+                {
+                    return Err(MISSING);
+                }
+                audit(db, &me.name, "device_profile", id)?;
+                Ok(json!({"id":id}))
+            })?;
+            Ok(Json(v))
         })
         .await
 }

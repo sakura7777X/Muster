@@ -20,7 +20,8 @@ import {
 
 export type Draft = {
   kind: "post";
-  file?: File;
+  files?: File[];
+  text?: string;
   space?: number;
   reply?: Message;
   action?: "done" | "cancel" | "return";
@@ -28,7 +29,7 @@ export type Draft = {
 export type Project = { kind: "project"; space?: Space };
 type Props = { me: Me; close: () => void; success: (space: number) => void };
 
-function Modal({
+export function Modal({
   heading,
   children,
   close,
@@ -108,9 +109,13 @@ export function Composer({
 }: Props & { draft: Draft }) {
   const { action, reply } = draft;
   const [space, setSpace] = useState(reply?.space_id ?? draft.space ?? 0);
-  const [body, setBody] = useState("");
+  const [body, setBody] = useState(draft.text ?? "");
   const [assign, setAssign] = useState("");
-  const [file, setFile] = useState<File | null>(draft.file ?? null);
+  const [files, setFiles] = useState<File[]>(draft.files ?? []);
+  const [started, setStarted] = useState(false);
+  const [completed, setCompleted] = useState(0);
+  const first = useRef<number | undefined>(undefined);
+  const [fileError, setFileError] = useState("");
   const picker = useRef<HTMLInputElement>(null);
   const s = me.spaces.find((v) => v.id === space);
   const { busy, error, submit, changed } = useSubmit();
@@ -119,42 +124,67 @@ export function Composer({
     : reply
       ? "回复消息"
       : "新消息";
-  const tooBig = file && file.size > me.max_file;
+  const tooBig = files.some((file) => file.size > me.max_file);
+  function attach(items: File[]) {
+    if (busy || started) return;
+    if (
+      (action && items.length > 1) ||
+      (!action && files.length + items.length > 32)
+    ) {
+      setFileError(
+        action ? "一个任务结果只接受一个附件。" : "每批最多 32 个附件。",
+      );
+      return;
+    }
+    changed();
+    setFileError("");
+    setFiles(action ? items : [...files, ...items]);
+  }
   return (
     <Modal heading={heading} close={close} busy={busy}>
       <DropFiles
         hint={
-          busy ? "正在发送，请稍候" : file ? "松开替换附件" : "松开添加附件"
+          busy || started
+            ? "发送队列已固定"
+            : files.length && action
+              ? "松开替换附件"
+              : "松开添加附件"
         }
-        receive={(f) => {
-          if (!busy) {
-            changed();
-            setFile(f);
-            if (picker.current) picker.current.value = "";
-          }
-        }}
+        receive={attach}
       />
       <form
         onChange={changed}
+        onPaste={(e) => {
+          const items = Array.from(e.clipboardData.files);
+          if (items.length) {
+            e.preventDefault();
+            attach(items);
+          }
+        }}
         onSubmit={(e) =>
           submit(e, async (key) => {
-            await publish(
-              {
-                space,
-                text: body,
-                assign: assign || null,
-                reply: reply?.id,
-                action,
-                version: action ? reply?.task?.version : undefined,
-              },
-              file,
-              key,
-            );
+            setStarted(true);
+            for (let i = completed; i < Math.max(1, files.length); i++) {
+              const result = await publish(
+                {
+                  space,
+                  text: i === 0 ? body : "",
+                  assign: i === 0 ? assign || null : null,
+                  reply: i === 0 ? reply?.id : first.current,
+                  action,
+                  version: action ? reply?.task?.version : undefined,
+                },
+                files[i] ?? null,
+                `${key}:${i}`,
+              );
+              if (i === 0) first.current = result.id;
+              setCompleted(i + 1);
+            }
             success(space);
           })
         }
       >
-        <fieldset disabled={busy}>
+        <fieldset disabled={busy || started}>
           <label>
             发送到
             <select
@@ -180,7 +210,9 @@ export function Composer({
             <small>
               {s.kind === "personal"
                 ? "仅你自己可见"
-                : `${s.members.join("、")} 可见 · 主人可查阅文字`}
+                : s.kind === "dropzone"
+                  ? "中转空间成员可见。请勿存放私密资料。"
+                  : `${s.members.join("、")} 可见 · 主人可查阅文字`}
             </small>
           )}
           {reply && (
@@ -194,7 +226,7 @@ export function Composer({
               rows={4}
               value={body}
               placeholder={action ? "填写结果或原因" : "写下要交接的事…"}
-              required={!!action || !file}
+              required={!!action || !files.length}
               maxLength={4000}
               onChange={(e) => setBody(e.target.value)}
             />
@@ -221,12 +253,17 @@ export function Composer({
             ref={picker}
             hidden
             type="file"
-            onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+            multiple={!action}
+            onChange={(e) => {
+              attach(Array.from(e.target.files ?? []));
+              e.target.value = "";
+            }}
           />
-          {file && (
-            <div className="attachment">
+          {files.map((file, i) => (
+            <div className="attachment" key={i}>
               <Paperclip />
               <span>
+                {i < completed ? "已发送 · " : ""}
                 {file.name} · {bytes(file.size)}
               </span>
               <button
@@ -234,7 +271,7 @@ export function Composer({
                 className="icon"
                 aria-label="取消附件"
                 onClick={() => {
-                  setFile(null);
+                  setFiles(files.filter((_, index) => i !== index));
                   picker.current!.value = "";
                   changed();
                 }}
@@ -242,11 +279,14 @@ export function Composer({
                 <X />
               </button>
             </div>
-          )}
+          ))}
           {tooBig && <p className="error">附件不能超过 {bytes(me.max_file)}</p>}
-          {error && (
+          {files.length > 32 && (
+            <p className="error">每批最多 32 个附件，请移除多余文件。</p>
+          )}
+          {fileError && (
             <p role="alert" className="error">
-              {error}
+              {fileError}
             </p>
           )}
           <div className="between actions">
@@ -256,24 +296,39 @@ export function Composer({
               onClick={() => picker.current?.click()}
             >
               <Paperclip />
-              {file ? "替换附件" : "选择或拖入附件"}
+              {files.length && action ? "替换附件" : "选择或拖入附件"}
             </button>
-            <button
-              className="primary"
-              type="submit"
-              disabled={!s || !!tooBig || (!body.trim() && (!file || !!action))}
-            >
-              {busy
-                ? "提交中…"
+          </div>
+        </fieldset>
+        {error && (
+          <p role="alert" className="error">
+            {error} · 已确认 {completed} 项，可重试未确认项。
+          </p>
+        )}
+        <div className="actions">
+          <button
+            className="primary"
+            type="submit"
+            disabled={
+              busy ||
+              !s ||
+              tooBig ||
+              files.length > 32 ||
+              (!body.trim() && (!files.length || !!action))
+            }
+          >
+            {busy
+              ? `提交中 ${completed}/${Math.max(1, files.length)}`
+              : started
+                ? "重试未确认项"
                 : action
                   ? heading
                   : assign
                     ? "发送待办"
                     : "发送"}
-              <ArrowUpRight />
-            </button>
-          </div>
-        </fieldset>
+            <ArrowUpRight />
+          </button>
+        </div>
       </form>
     </Modal>
   );
@@ -322,7 +377,7 @@ export function ProjectForm({
             />
           </label>
           <p>选择成员 · 加入后可读全部项目历史，取消勾选将移出项目。</p>
-          {me.members
+          {me.project_members
             .filter((m) => m !== me.name)
             .map((m) => (
               <label className="checkbox" key={m}>

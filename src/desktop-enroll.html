@@ -1,0 +1,20 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>Muster · 登记电脑</title>
+<style>
+:root{color-scheme:dark;font:15px/1.6 "PingFang SC","Microsoft YaHei UI",sans-serif;color:#eee8de;background:#211f1d}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;padding:28px;background:radial-gradient(ellipse at 0 0,#39322b,transparent 70%)}
+main{max-width:430px;margin:auto}small{color:#c7ab82;letter-spacing:.14em}h1{margin:.3em 0;font-size:25px}p{color:#c4bbb0;font-size:13px}
+label{display:grid;gap:3px;margin:12px 0}input,button{font:inherit;border-radius:6px;padding:8px 12px}input{background:#191817;border:1px solid #61584e;color:inherit}
+input:focus-visible{outline:2px solid #d8bd94}button{background:#dec6a1;color:#27221c;border:0;font-weight:600;width:100%;cursor:pointer}button:disabled{opacity:.5}#status{min-height:21px}
+</style><main><small>MUSTER / DEVICE SETUP</small><h1>登记这台电脑</h1>
+<p>向管理员领取 15 分钟有效的设备邀请。只需登记一次，不用网页密钥或 PIN。</p>
+<form id="setup" autocomplete="off"><label>工作区地址<input id="site" type="url" required placeholder="https://muster.example.com"></label>
+<label>设备名称<input id="label" required maxlength="64" placeholder="例如：我的电脑"></label>
+<label>一次性设备邀请<input id="invite" type="password" maxlength="100" required></label>
+<button id="register">登记并进入</button><p id="status" role="status"></p></form></main>
+<script>
+const form=document.querySelector("form"),button=form.querySelector("button"),statusText=document.querySelector("#status");
+form.onsubmit=e=>{e.preventDefault();if(button.disabled)return;button.disabled=true;statusText.textContent="正在登记…";const field=document.querySelector("#invite");window.ipc.postMessage(JSON.stringify({site:document.querySelector("#site").value.trim(),label:document.querySelector("#label").value.trim(),invite:field.value.trim()}));field.value="";};
+window.enrollmentFailed=()=>{button.disabled=false;statusText.textContent="未完成登记。请检查地址、网络和邀请是否仍有效。";};
+</script></html>

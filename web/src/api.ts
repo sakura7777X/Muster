@@ -3,7 +3,7 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 
 export type Space = {
   id: number;
-  kind: "personal" | "dm" | "project" | "public";
+  kind: "personal" | "dm" | "project" | "public" | "box" | "dropzone";
   title: string;
   creator: string | null;
   members: string[];
@@ -13,11 +13,16 @@ export type Space = {
 export type Me = {
   name: string;
   owner: boolean;
+  can_project: boolean;
+  project_members: string[];
   desktop: boolean;
   device: number;
   devices: {
     id: number;
     label: string;
+    enrolled_label: string;
+    note: string;
+    icon: string;
     member: string;
     seen: number;
     version: string;
@@ -72,6 +77,10 @@ const errors: Record<string, string> = {
   state_changed: "记录已变化或名称重复，请刷新后核对",
   not_found: "内容不存在或已无权访问",
   busy: "服务繁忙，请稍后重试",
+  login_limited:
+    "此网络的验证已暂时锁定。请稍后重试，或联系管理员解封来源 IP。",
+  device_locked: "此浏览器已锁定。请联系管理员解封设备，原绑定仍保留。",
+  pin_required: "工作区已锁定，请用 PIN 解锁。",
   storage_full: "存储空间不足，暂时不能上传",
   integrity_mismatch: "文件校验不符，请重新选择",
   key_reused: "本次提交内容已改变，请核对上次结果",
@@ -111,6 +120,7 @@ export async function api<T>(
     body: multipart ? body : body ? JSON.stringify(body) : undefined,
   });
   const result = await res.json().catch(() => null);
+  if (res.status === 423) window.dispatchEvent(new Event("muster-locked"));
   if (!res.ok || !result)
     throw new ApiError(
       res.status,
@@ -164,7 +174,7 @@ export const bytes = (size: number) =>
         ? `${(size / 1048576).toFixed(1)} MiB`
         : `${(size / 1073741824).toFixed(1)} GiB`;
 export function title(s: Space, me: Me) {
-  return s.kind === "dm"
+  return s.kind === "dm" || s.kind === "box"
     ? `@${s.members.find((m) => m !== me.name)}`
     : s.kind === "project"
       ? "# " + s.title

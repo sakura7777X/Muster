@@ -10,7 +10,7 @@ StateDirectory=muster
 StateDirectoryMode=0700
 UMask=0077
 Environment=MUSTER_ORIGIN=https://muster.example.com
-ExecStart=/opt/muster/muster-server --data /var/lib/muster serve --web /opt/muster/web/dist
+ExecStart=/opt/muster/muster-server --data /var/lib/muster serve --proxy-client-ip --web /opt/muster/web/dist
 Restart=on-failure
 NoNewPrivileges=true
 PrivateTmp=true

@@ -23,11 +23,25 @@ pub struct Actor {
     pub name: String,
     pub device: i64,
     pub owner: bool,
+    pub role: String,
     pub desktop: bool,
-    hash: String,
+    pub browser: bool,
+    pub(super) hash: String,
 }
 
 pub fn actor(db: &Connection, h: &HeaderMap) -> Result<Actor> {
+    resolve(db, h, false)
+}
+
+pub(super) fn bound_browser(db: &Connection, h: &HeaderMap) -> Result<Actor> {
+    let me = resolve(db, h, true)?;
+    if !me.browser {
+        return Err(AUTH);
+    }
+    Ok(me)
+}
+
+fn resolve(db: &Connection, h: &HeaderMap, allow_locked: bool) -> Result<Actor> {
     let (token, kind) = if let Some(bearer) = h.get(header::AUTHORIZATION) {
         (
             bearer.to_str().ok().and_then(|s| s.strip_prefix("Bearer ")),
@@ -49,10 +63,13 @@ pub fn actor(db: &Connection, h: &HeaderMap) -> Result<Actor> {
     } else {
         (digest(token), kind)
     };
-    let (name,device,owner)=db.query_row(
-        "SELECT m.name,d.id,m.owner FROM sessions s JOIN devices d ON s.device=d.id JOIN members m ON m.name=d.member
+    let (name,device,owner,role,locked)=db.query_row(
+        "SELECT m.name,d.id,m.owner,m.role,(s.unlocked_until<=unixepoch() OR d.pin_failures>=5) FROM sessions s JOIN devices d ON s.device=d.id JOIN members m ON m.name=d.member
          WHERE s.hash=? AND d.kind=? AND s.expires>unixepoch() AND (d.kind='web' OR s.seen>unixepoch()-1800) AND d.active=1 AND m.enabled=1",
-        params![hash,kind], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?.ok_or(AUTH)?;
+        params![hash,kind], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get::<_,bool>(4)?))).optional()?.ok_or(AUTH)?;
+    if kind == "web" && locked && !allow_locked {
+        return Err(Error(axum::http::StatusCode::LOCKED, "pin_required"));
+    }
     db.execute(
         "UPDATE sessions SET seen=unixepoch() WHERE hash=? AND seen<unixepoch()-10",
         [&hash],
@@ -65,6 +82,8 @@ pub fn actor(db: &Connection, h: &HeaderMap) -> Result<Actor> {
         name,
         device,
         owner,
+        role,
+        browser: kind == "web",
         desktop,
         hash,
     })
@@ -98,7 +117,7 @@ pub(super) fn session(db: &Connection, device: i64, channel: Channel) -> Result<
         [],
     )?;
     db.execute(
-        "INSERT INTO sessions(hash,device,expires) VALUES(?,?,unixepoch()+?)",
+        "INSERT INTO sessions(hash,device,expires,unlocked_until) VALUES(?,?,unixepoch()+?,unixepoch()+1800)",
         params![hash, device, ttl],
     )?;
     db.execute("UPDATE devices SET seen=unixepoch() WHERE id=?", [device])?;
@@ -301,7 +320,7 @@ pub(super) fn cookie(token: &str, app: &App) -> Response {
 pub async fn logout(State(app): State<App>, h: HeaderMap) -> Result<Response> {
     app.db
         .run(move |db| {
-            let me = actor(db, &h)?;
+            let me = resolve(db, &h, true)?;
             db.execute("DELETE FROM sessions WHERE hash=?", [me.hash])?;
             db.execute(
                 "UPDATE devices SET active=0 WHERE id=? AND kind='web'",

@@ -1,14 +1,14 @@
-# Muster 0.1.0-alpha.4 · 试用手册
+# Muster 0.2.0 · 试用手册
 
 分发给使用者的手册：[主力 Agent 部署与迁移](01-主力Agent-新机部署与迁移.md) · [服务端管理员](02-服务端管理员手册.md) · [普通成员与 Agent](03-成员与Agent使用指南.md)。
 
-**Windows 桌面版**：已经用 CLI 登记过的个人电脑可双击 `muster-desktop.exe`，无需浏览器邀请或 USB 安全密钥。它使用本机已登记的设备身份，在独立 WebView2 窗口中打开同一工作区。桌面身份与 CLI 一同吊销。退出只结束当次会话，再次启动仍可用本机身份登录；请锁好 Windows 账户。普通浏览器首次使用预设 PIN 和一次性网页密钥绑定，不用通行密钥。构建：在 Windows 执行 `cargo build --release --locked --features desktop --bin muster-desktop`。服务端和网页使用匹配的 alpha.4 构建。
+**Windows 桌面版**：双击 `muster-desktop.exe`。全新身份先在窗口填写地址、设备名称与设备邀请；已登记则直接进。桌面与 CLI 共用身份，吊销同时生效。退出只结束当次桌面会话，请锁好 Windows 账户。构建：`cargo build --release --locked --features desktop --bin muster-desktop`。服务端和网页使用匹配的 0.2.0 构建。角色、安全开关和升级办法见[本版说明](0.2.0.md)。
 
 这是可以运行的第一版，不是五端正式版。先用三个测试成员和非敏感资料试用。普通成员必须可信。**所有协作消息（包括私信）均可由工作区主人查阅**，但「我的文件」不进入查阅，附件只对所属空间的参与者开放。服务端并非端到端加密，VPS 运维和备份持有人能接触数据。
 
 ## 1. 启动
 
-已有试用包时不需要编译。Windows x64 解压后双击 `Start-Muster.cmd`，只在本机启动，首次建立 Sakura 并提示设置 PIN；数据保存在 `%LOCALAPPDATA%\Muster\trial`。这不是已部署服务器的桌面客户端。Linux x64 可取私有仓库 `main` 通过检查后生成的 Actions 构件，在解包目录执行以下 `muster-server` 命令。
+已有试用包时不需要编译。Windows x64 解压后双击 `Start-Muster.cmd`，只在本机启动，首次建立 Sakura 并提示设置 PIN；数据保存在 `%LOCALAPPDATA%\Muster\trial-0.2.0`，不迁移旧试用库。这不是已部署服务器的桌面客户端。Linux x64 可取对应构建包，在解包目录执行以下 `muster-server` 命令。
 
 从仓库根目录执行。需要当前 Rust stable、C 编译工具链、CMake、Node.js 22.12+ 和 npm。Linux 建议安装 `build-essential`、`cmake`、`pkg-config` 和系统 CA 证书。前端构建后不需要 Node 常驻。Web 与服务端一起更新。
 
@@ -28,7 +28,7 @@ Windows PowerShell 使用 `.\target\release\muster-server.exe` 和 `.\target\rel
 
 **浏览器首次使用**：Windows 客户端点「网页密钥 → 生成一次性密钥 → 复制密钥」，或在服务器执行 `muster-server web-key 成员名`。在自己的浏览器打开工作区，粘贴 64 位密钥并输入该成员的 PIN。每个成员只保留最新一把密钥，24 小时内一次有效，PIN 连错五次需要重发。请勿将 PIN、邀请或密钥放进聊天、URL、命令参数或日志。不建议长期使用简单或已告知他人的 PIN。
 
-普通窗口用 HttpOnly、SameSite=Strict 的 Cookie 记住 180 天（HTTPS 下 Secure）。除本机 `localhost` 开发外必须使用 HTTPS。退出、清除 Cookie、过期或换浏览器后要用新的网页密钥。可从对应 Windows 客户端的「设备」页面解除自己的浏览器绑定，也可由服务器吊销设备。解绑不影响 Windows 登录。桌面会话仍为闲置 30 分钟或最长 12 小时，重新打开即可。
+普通窗口用 HttpOnly、SameSite=Strict 的 Cookie 记住绑定 180 天（HTTPS 下 Secure）。30 分钟不操作、手动锁定或改 PIN 后只需 PIN 解锁；登出、清 Cookie、过期或换浏览器才要新密钥。管理员可解封或吊销浏览器，操作见第二册。除 `localhost` 开发外必须用 HTTPS。桌面会话仍为闲置 30 分钟或最长 12 小时，重新打开即可。
 
 ## 2. 让 Agent 按需接入
 
@@ -148,4 +148,4 @@ npm test
 | [权限与容量测试](../tests/handoff.rs) | 主人只读与附件隔离、个人空间、退组失权、非上传者不可移除或恢复、额度不足还能发文字 |
 | [浏览器测试](../web/tests/workspace.spec.ts) | 一次性网页密钥、PIN 错误上限、退出、吊销、桌面和 360px 手机页面、查阅与收件箱分开、校验失败不发布、领取和附文件完成，CLI 读取结果 |
 
-**还不能宣称正式上线。** 测试不是 Safari 实机、跨区云机、真实容器卷重建、Caddy 证书、磁盘耗尽、断电或异地恢复演练。异常断电可能遗留不再引用的本地对象，首版不自动删除，请监测实际磁盘及流量。未实现受限空间、WSS 心跳、断点续传、流量封顶、自动清理、MCP、桌面安装包及签名更新。先按[项目方案](plan.md#15-交付与验收)在真实环境完成十次交接，再决定后续投入。
+**隔离验收不等于正式上线。** 本版新增的 C 空间、锁屏、Windows 登记和悉尼升级证据见[本版验收说明](0.2.0.md)。真实 Safari、磁盘耗尽、断电和异地恢复仍待测。隐藏附件不会释放配额；WSS 心跳、断点续传、流量封顶、自动清理、MCP 和签名更新均未交付。

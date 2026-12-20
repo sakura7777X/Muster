@@ -63,6 +63,9 @@ impl Site {
         success(self.server().args(args).output().unwrap())
     }
     fn start(&mut self) {
+        self.start_config(false);
+    }
+    fn start_config(&mut self, proxy: bool) {
         self.child = Some(
             self.server()
                 .args([
@@ -76,6 +79,7 @@ impl Site {
                     "--storage-mib",
                     "1",
                 ])
+                .args(proxy.then_some("--proxy-client-ip"))
                 .spawn()
                 .unwrap(),
         );
@@ -124,6 +128,163 @@ impl Site {
     fn add(&self, member: &str) {
         success(self.enroll(member, &self.admin(&["add", member])));
     }
+}
+
+#[tokio::test]
+async fn bound_cookie_is_not_an_unlocked_session() {
+    let mut site = Site::new();
+    site.admin(&["init", "owner"]);
+    let pin = format!("{:06}", 100000 + uuid::Uuid::new_v4().as_u128() % 900000);
+    let mut cmd = site
+        .server()
+        .args(["set-pin", "owner"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(cmd.stdin.take().unwrap(), "{pin}").unwrap();
+    assert!(cmd.wait().unwrap().success());
+    site.start_config(true);
+    let base = format!("{}/api/v1", site.url());
+    let http = Client::builder().no_proxy().build().unwrap();
+    let request = |route: &str| {
+        http.post(format!("{base}/{route}"))
+            .header("origin", site.url())
+            .header("x-forwarded-for", "192.0.2.2, 192.0.2.9")
+    };
+    let bind = |key: String| {
+        request("web/bind").json(&serde_json::json!({"key":key,"pin":pin,"label":"test"}))
+    };
+    let response = bind(site.admin(&["web-key", "owner"]))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let cookie = response.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let me = || http.get(format!("{base}/me")).header("cookie", cookie);
+    let device = me().send().await.unwrap().json::<Value>().await.unwrap()["device"].to_string();
+    let post = |route: &str| request(route).header("cookie", cookie);
+    let unlock = |pin: &str| post("web/unlock").json(&serde_json::json!({"pin":pin}));
+    // Advance just the unlock deadline, not the device binding.
+    let db = rusqlite::Connection::open(site.data.join("muster.sqlite")).unwrap();
+    db.execute("UPDATE sessions SET unlocked_until=unixepoch()-1", [])
+        .unwrap();
+    for _ in 0..2 {
+        assert_eq!(me().send().await.unwrap().status(), 423);
+    }
+    assert_eq!(post("web/activity").send().await.unwrap().status(), 423);
+    assert_eq!(unlock(&pin).send().await.unwrap().status(), 200);
+    assert_eq!(me().send().await.unwrap().status(), 200);
+    assert_eq!(post("web/lock").send().await.unwrap().status(), 200);
+    let wrong = "000000";
+    for _ in 0..5 {
+        assert_eq!(unlock(wrong).send().await.unwrap().status(), 401);
+    }
+    assert_eq!(unlock(&pin).send().await.unwrap().status(), 429);
+    site.admin(&["unban", "--ip", "192.0.2.2"]);
+    assert_eq!(
+        unlock(&pin)
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["error"],
+        "login_limited"
+    );
+    site.admin(&["unban", "--ip", "192.0.2.9"]);
+    assert_eq!(
+        unlock(&pin)
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["error"],
+        "device_locked"
+    );
+    site.admin(&["unban", "--device", &device]);
+    assert_eq!(me().send().await.unwrap().status(), 423);
+    assert_eq!(unlock(&pin).send().await.unwrap().status(), 200);
+    site.admin(&["revoke", &device]);
+    assert_eq!(unlock(&pin).send().await.unwrap().status(), 401);
+}
+
+#[test]
+fn v2_migration_keeps_ids_and_does_not_modify_old_snapshots() {
+    let site = Site::new();
+    let old = site.root.path().join("v2");
+    fs::create_dir(&old).unwrap();
+    fs::create_dir(old.join("objects")).unwrap();
+    let path = old.join("muster.sqlite");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(include_str!("../src/server/schema.sql"))
+        .unwrap();
+    db.execute_batch(include_str!("../src/server/browser.sql"))
+        .unwrap();
+    db.execute_batch("INSERT INTO members(name,uid,owner) VALUES('owner','uid1',1),('worker','uid2',0);
+        INSERT INTO spaces(id,kind,title) VALUES(17,'dm','existing');
+        INSERT INTO participants(space,member) VALUES(17,'owner'),(17,'worker');
+        INSERT INTO devices(member,label,kind,credential,version) VALUES('worker','old','cli','test','old');
+        INSERT INTO messages(id,space,sender,device,body) VALUES(71,17,'worker',1,'before upgrade');
+        INSERT INTO metadata VALUES('backup_only',1);").unwrap();
+    drop(db);
+    site.admin(&["restore", "v2"]);
+    let old_db = rusqlite::Connection::open(path).unwrap();
+    assert_eq!(
+        old_db
+            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+    let migrated = rusqlite::Connection::open(site.data.join("muster.sqlite")).unwrap();
+    assert_eq!(
+        migrated
+            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        3
+    );
+    assert_eq!(
+        migrated
+            .query_row(
+                "SELECT body FROM messages WHERE id=71 AND space=17",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+        "before upgrade"
+    );
+    assert_eq!(
+        migrated
+            .query_row(
+                "SELECT count(*) FROM participants WHERE space=17",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        2
+    );
+    assert!(
+        !migrated
+            .prepare("PRAGMA foreign_key_check")
+            .unwrap()
+            .exists([])
+            .unwrap()
+    );
+    assert_eq!(
+        migrated
+            .query_row(
+                "SELECT count(*) FROM spaces WHERE kind='dropzone'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        1
+    );
 }
 impl Drop for Site {
     fn drop(&mut self) {
@@ -435,4 +596,164 @@ fn owner_history_is_not_space_membership_and_full_disk_keeps_text_working() {
     s.reject("mira", &["restore", &id], "not_found");
     s.run("lin", &["restore", &id]);
     s.run("mira", &["get", &id, "--out", "x"]);
+}
+
+#[test]
+fn scoped_boxes_survive_reassignment_disable_and_restore() {
+    let mut s = Site::new();
+    let invite = s.admin(&["init", "owner"]);
+    s.start();
+    success(s.enroll("owner", &invite));
+    for name in ["one", "two"] {
+        s.add(name);
+    }
+    for (name, role) in [("main", "chief"), ("relay", "dropzone")] {
+        success(s.enroll(name, &s.admin(&["add", name, "--role", role])));
+    }
+    assert!(
+        !s.server()
+            .args(["add", "guest", "--role", "restricted", "--manager", "main"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    success(s.enroll(
+        "guest",
+        &s.admin(&["add", "guest", "--role", "restricted", "--manager", "one"]),
+    ));
+    let info = s.run("guest", &["status"]);
+    assert_eq!(info["members"], serde_json::json!(["guest", "one"]));
+    assert!(
+        info["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|d| d["member"] == "guest" || d["member"] == "one")
+    );
+    assert_eq!(info["spaces"].as_array().unwrap().len(), 1);
+    assert_eq!(info["spaces"][0]["kind"], "box");
+    assert_eq!(s.run("relay", &["spaces"])[0]["kind"], "dropzone");
+    assert_eq!(
+        s.run("relay", &["status"])["members"],
+        serde_json::json!(["relay"])
+    );
+    assert!(
+        !s.run("two", &["status"])["members"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("guest"))
+    );
+    let pub_id = s
+        .run("two", &["spaces"])
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["kind"] == "public")
+        .unwrap()["id"]
+        .to_string();
+    s.reject(
+        "guest",
+        &["send", "--space", &pub_id, "--text", "no"],
+        "not_found",
+    );
+    s.reject("guest", &["project", "no"], "not_found");
+    s.reject("one", &["project", "no", "--member", "guest"], "not_found");
+    s.reject("main", &["archive"], "not_found");
+    let device = info["device"].to_string();
+    s.reject(
+        "one",
+        &["device-profile", &device, "--name", "no"],
+        "not_found",
+    );
+    s.run(
+        "owner",
+        &[
+            "device-profile",
+            &device,
+            "--name",
+            "Guest station",
+            "--icon",
+            "server",
+        ],
+    );
+    assert!(
+        s.run("one", &["devices"])
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["label"] == "Guest station")
+    );
+    fs::write(s.root.path().join("note.txt"), "box attachment").unwrap();
+    let msg = s.run(
+        "one",
+        &[
+            "send", "--to", "guest", "--text", "box task", "--file", "note.txt", "--assign",
+            "guest",
+        ],
+    );
+    let id = msg["id"].to_string();
+    s.run("guest", &["claim", &id, "--rev", "1"]);
+    s.run("guest", &["get", &id, "--out", "accepted"]);
+    s.reject("owner", &["get", &id, "--out", "no"], "not found");
+    assert!(
+        !s.server()
+            .args(["set-role", "one", "chief"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let next = s.admin(&["reassign", "guest", "--manager", "two"]);
+    s.reject("guest", &["status"], "authentication_required");
+    success(s.enroll("new", &next));
+    s.reject("new", &["get", &id, "--out", "no"], "not found");
+    s.reject(
+        "one",
+        &[
+            "send",
+            "--space",
+            &msg["space"].to_string(),
+            "--text",
+            "closed",
+        ],
+        "not_found",
+    );
+    assert_eq!(
+        s.run("new", &["status"])["members"],
+        serde_json::json!(["guest", "two"])
+    );
+    assert_eq!(
+        s.run("owner", &["archive"])["items"][0]["task"]["status"],
+        "cancelled"
+    );
+    s.admin(&["disable", "two"]);
+    assert!(
+        !s.server()
+            .args(["invite", "guest"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    s.reject("new", &["status"], "authentication_required");
+    assert!(
+        !s.server()
+            .args(["recover", "guest"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    s.admin(&["recover", "two"]);
+    s.admin(&["recover", "guest"]);
+    s.admin(&["backup", "snapshot"]);
+    s.stop();
+    s.data = s.root.path().join("restored");
+    s.admin(&["restore", "snapshot"]);
+    s.start();
+    success(s.enroll("restored-guest", &s.admin(&["invite", "guest"])));
+    let spaces = s.run("restored-guest", &["spaces"]);
+    assert_eq!(spaces.as_array().unwrap().len(), 1);
+    assert_eq!(spaces[0]["members"], serde_json::json!(["guest", "two"]));
 }

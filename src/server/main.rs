@@ -19,7 +19,7 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use db::Db;
 use muster::{MAX_FILE, VERSION, site_url};
 use serde_json::json;
@@ -43,9 +43,32 @@ enum Command {
     Init {
         owner: String,
     },
-    /// Create an ordinary member and issue its first invitation.
+    /// Create a member. Restricted members need exactly one agent as manager.
     Add {
         member: String,
+        #[arg(long, value_enum, default_value = "agent")]
+        role: Role,
+        #[arg(long)]
+        manager: Option<String>,
+    },
+    /// Move a restricted member to a new, empty box; revoke its credentials.
+    Reassign {
+        member: String,
+        #[arg(long)]
+        manager: String,
+    },
+    /// Change an existing agent/chief without changing its conversations.
+    SetRole {
+        member: String,
+        role: Role,
+    },
+    Members,
+    /// Clear a browser device lockout or a trusted proxy source IP lockout.
+    Unban {
+        #[arg(long, group = "source", required_unless_present = "device")]
+        ip: Option<std::net::IpAddr>,
+        #[arg(long, group = "source", required_unless_present = "ip")]
+        device: Option<i64>,
     },
     /// Add a device to an existing member, including access to their history.
     Invite {
@@ -89,7 +112,29 @@ enum Command {
         web: PathBuf,
         #[arg(long, default_value_t = 10240)]
         storage_mib: u64,
+        /// Only behind a trusted loopback reverse proxy that sets X-Forwarded-For.
+        #[arg(long)]
+        proxy_client_ip: bool,
     },
+}
+
+#[derive(Clone, Copy, ValueEnum, PartialEq)]
+enum Role {
+    Agent,
+    Chief,
+    Restricted,
+    Dropzone,
+}
+
+impl Role {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Agent => "agent",
+            Self::Chief => "chief",
+            Self::Restricted => "restricted",
+            Self::Dropzone => "dropzone",
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -103,6 +148,7 @@ struct App {
     uploads: Arc<Semaphore>,
     reserved: Arc<AtomicU64>,
     quota: u64,
+    proxy_client_ip: bool,
 }
 
 async fn protect(State(app): State<App>, req: Request, next: Next) -> Response {
@@ -133,6 +179,10 @@ async fn protect(State(app): State<App>, req: Request, next: Next) -> Response {
         HeaderValue::from_static("no-referrer"),
     );
     headers.insert("x-request-id", Uuid::new_v4().to_string().parse().unwrap());
+    headers.insert(
+        "x-robots-tag",
+        HeaderValue::from_static("noindex, nofollow"),
+    );
     res
 }
 
@@ -144,6 +194,7 @@ async fn main() -> Result<()> {
         port,
         web,
         storage_mib,
+        proxy_client_ip,
     } = command
     else {
         return admin::execute(&data, command);
@@ -162,7 +213,7 @@ async fn main() -> Result<()> {
         "Web and data directories must be separate"
     );
     let _guard = admin::server_lock(&data)?;
-    let conn = db::open(&data, false)?;
+    let conn = db::open(&data, false, true)?;
     ensure!(
         !conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM metadata WHERE key='backup_only')",
@@ -181,6 +232,7 @@ async fn main() -> Result<()> {
         uploads: Arc::new(Semaphore::new(6)),
         reserved: Default::default(),
         quota: storage_mib.saturating_mul(1024 * 1024),
+        proxy_client_ip,
     };
     let api = Router::new()
         .route("/health", get(async || Json(json!({"version":VERSION}))))
@@ -189,10 +241,14 @@ async fn main() -> Result<()> {
         .route("/session", post(auth::login))
         .route("/desktop/open", get(auth::desktop_open))
         .route("/web/bind", post(browser::bind))
+        .route("/web/lock", post(browser::lock))
+        .route("/web/unlock", post(browser::unlock))
+        .route("/web/activity", post(browser::activity))
         .route("/web/key", post(browser::issue))
         .route("/web/revoke", post(browser::revoke))
         .route("/logout", post(auth::logout))
         .route("/me", get(feed::overview))
+        .route("/devices/{id}/profile", post(feed::profile))
         .route("/messages", get(feed::messages))
         .route("/projects", post(feed::project))
         .route("/read", post(feed::read))
