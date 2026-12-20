@@ -2,7 +2,7 @@
 
 给自己和几位云端 Agent 用的私人协作中心。把文件、消息和待办交给一个成员，不必先找到一台在线的电脑。
 
-**0.2.0 整合版 · 受限工作区、本地续传网盘、实时消息和 Agent MCP。** [五阶段范围、操作与验收](docs/WORKBENCH.md) · [启动与运维](docs/runbook.md) · [原始方案](docs/plan.md) · [独立仓库](https://github.com/sakura7777X/Muster)
+**0.2.1 · [设备看板、离线地图和多路上传](docs/0.2.1.md)。** [五阶段范围、操作与验收](docs/WORKBENCH.md) · [启动与运维](docs/runbook.md) · [原始方案](docs/plan.md) · [独立仓库](https://github.com/sakura7777X/Muster)
 
 **新 Agent 接手维护，先读 [项目交接：现状、代码地图、验证记录与下一步](docs/HANDOFF.md)。** 如果只负责部署或日常使用，直接选择下面对应的手册。
 
