@@ -11,6 +11,20 @@ use tempfile::NamedTempFile;
 
 use super::{Api, number, request, response, text};
 
+fn local_type(path: &Path) -> Result<fs::FileType> {
+    let meta = fs::symlink_metadata(path)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        ensure!(
+            meta.file_attributes() & 0x400 == 0,
+            "Refusing a Windows reparse point"
+        );
+    }
+    ensure!(!meta.file_type().is_symlink(), "Will not follow symlinks");
+    Ok(meta.file_type())
+}
+
 impl Api {
     async fn location(&self, remote: &str) -> Result<(i64, String)> {
         let (root, path) = remote
@@ -109,8 +123,7 @@ impl Api {
         let mut stack = vec![(src.to_owned(), path)];
         let mut count = 0;
         while let Some((local, path)) = stack.pop() {
-            let ty = fs::symlink_metadata(&local)?.file_type();
-            ensure!(!ty.is_symlink(), "Will not follow symlinks");
+            let ty = local_type(&local)?;
             if ty.is_dir() {
                 ensure!(recursive, "Use -r to upload a directory");
                 self.parents(space, &path).await?;
@@ -202,6 +215,17 @@ impl Api {
         space: Option<i64>,
     ) -> Result<Value> {
         private_dir(cache)?;
+        let out = if space.is_some() && root["directory"] == false && out.is_dir() {
+            ensure!(
+                local_type(&out)?.is_dir(),
+                "Destination must be a directory"
+            );
+            let name = text(&root, "path")?.rsplit('/').next().unwrap();
+            ensure!(safe_component(name), "Invalid filename");
+            out.join(name)
+        } else {
+            out
+        };
         let mut pending = vec![(root, out)];
         let mut count = 0;
         while let Some((n, path)) = pending.pop() {
@@ -210,7 +234,7 @@ impl Api {
                     fs::create_dir(&path)?;
                 }
                 ensure!(
-                    fs::symlink_metadata(&path)?.file_type().is_dir(),
+                    local_type(&path)?.is_dir(),
                     "Destination must be a directory (not a link)"
                 );
                 for child in self
@@ -230,14 +254,12 @@ impl Api {
             }
             let name = text(&n, "path")?.rsplit('/').next().unwrap();
             ensure!(safe_component(name), "Invalid filename");
-            let path = if path.is_dir() { path.join(name) } else { path };
             let sha = text(&n, "sha")?;
             let size = number(&n, "size")? as u64;
             let id = number(&n, "id")?;
             if path.try_exists()? {
                 ensure!(
-                    fs::symlink_metadata(&path)?.file_type().is_file()
-                        && file_digest(&path)? == sha,
+                    local_type(&path)?.is_file() && file_digest(&path)? == sha,
                     "Destination exists with different content"
                 );
                 count += 1;

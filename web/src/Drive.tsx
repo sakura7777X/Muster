@@ -13,7 +13,8 @@ import {
 } from "lucide-react";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
-import { api, bytes, describe, publish, title, type Me } from "./api";
+import { api, ApiError, bytes, describe, publish, title, type Me } from "./api";
+import { canPreviewImage, ImagePreview } from "./MessageBody";
 
 type Node = {
   id: number;
@@ -31,6 +32,7 @@ type Job = {
   done: number;
   status: string;
   upload?: string;
+  rate?: number;
 };
 type Entry = {
   name: string;
@@ -258,6 +260,7 @@ export function Drive({
               status: "传输中",
               done: s.offset,
             });
+            const start = performance.now();
             for (let i = s.offset; i < f.size; i += s.chunk) {
               const r = await fetch(
                 `./api/v1/drive/uploads/${s.upload}?offset=${i}`,
@@ -268,7 +271,13 @@ export function Drive({
                 },
               );
               if (!r.ok) throw Error(`传输未确认 (${r.status})`);
-              patch(job.key, { done: (await r.json()).offset });
+              const done = (await r.json()).offset;
+              patch(job.key, {
+                done,
+                rate:
+                  ((done - s.offset) * 1000) /
+                  Math.max(1, performance.now() - start),
+              });
             }
             await call(`drive/uploads/${s.upload}/finish`, {});
           }
@@ -490,6 +499,13 @@ export function Drive({
                   {/\.(?:txt|md|json|log|csv|rs|py|ts|css|yml|yaml)$/i.test(
                     n.path,
                   ) && <button onClick={() => setPreview(n)}>预览</button>}
+                  {canPreviewImage(n.path, n.size) && (
+                    <ImagePreview
+                      name={base(n.path)}
+                      size={n.size}
+                      url={`./api/v1/drive/nodes/${n.id}`}
+                    />
+                  )}
                   <button
                     aria-label="引用到本会话"
                     onClick={async () => {
@@ -589,14 +605,23 @@ export function Drive({
                 <small>
                   {me.spaces.find((s) => s.id === j.space)?.title} · {j.status}{" "}
                   · {bytes(j.done)} / {bytes(j.file?.size ?? 0)}
+                  {!!j.file?.size &&
+                    ` · ${Math.floor((j.done * 100) / j.file.size)}%`}
+                  {j.status === "传输中" && !!j.rate && ` · ${bytes(j.rate)}/s`}
                 </small>
               </div>
               {!running && (
                 <button
                   onClick={async () => {
                     try {
-                      if (j.upload && j.status !== "已完成")
-                        await api(`drive/uploads/${j.upload}/cancel`, {});
+                      if (j.upload && j.status !== "已完成") {
+                        try {
+                          await api(`drive/uploads/${j.upload}/cancel`, {});
+                        } catch (e) {
+                          if (!(e instanceof ApiError && e.status === 404))
+                            throw e;
+                        }
+                      }
                       setJobs((all) => all.filter((x) => x.key !== j.key));
                     } catch (e) {
                       setError(describe(e));

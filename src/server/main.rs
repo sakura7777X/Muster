@@ -179,7 +179,7 @@ async fn protect(State(app): State<App>, req: Request, next: Next) -> Response {
     );
     let socket_origin = app.origin.replacen("http", "ws", 1);
     headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_str(&format!(
-        "default-src 'self'; connect-src 'self' {socket_origin}; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")).expect("validated origin"));
+        "default-src 'self'; connect-src 'self' {socket_origin}; img-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")).expect("validated origin"));
     headers.insert(
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),

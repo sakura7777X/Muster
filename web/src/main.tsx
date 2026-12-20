@@ -53,6 +53,7 @@ import { DropFiles } from "./DropFiles";
 import { DeviceList, Statistics, EmptyArt } from "./Dashboard";
 import { Avatar, Card } from "./Message";
 import { SpaceComposer } from "./SpaceComposer";
+import { ConversationLog } from "./Conversation";
 import { Drive } from "./Drive";
 import { useWorkspaceEvents } from "./live";
 import "./style.css";
@@ -114,6 +115,8 @@ function App() {
   useWorkspaceEvents(!!me && !signedOut);
   const devices = section === "devices";
   const current = me?.spaces.find((s) => s.id === loc.space);
+  const inline = current && section === "inbox" && !loc.thread && !loc.before;
+  const conversation = inline && !view && !loc.q;
   const reload = () => setRefresh((i) => i + 1);
   function go(l: Location) {
     active.current?.abort();
@@ -367,6 +370,22 @@ function App() {
         ["unread", "未读"],
         ["sent", "我发出的"],
       ];
+  const messages = page?.items.slice(0, home ? 6 : undefined) ?? [];
+  const cards = (conversation ? messages.reverse() : messages).map((m) => (
+    <Card
+      key={m.id}
+      message={m}
+      me={me}
+      archive={archive}
+      space={me.spaces.find((s) => s.id === m.space_id)}
+      busy={busy}
+      compose={setModal}
+      act={act}
+      thread={(id) =>
+        go({ section: archive ? "archive" : "inbox", thread: id })
+      }
+    />
+  ));
   const spaces = (
     <div className="spaces">
       <div className="between">
@@ -587,7 +606,9 @@ function App() {
             </section>
           ) : (
             <div className={home ? "layout" : "layout wide"}>
-              <section className={`stream satin ${home ? "recent" : ""}`}>
+              <section
+                className={`stream satin ${home ? "recent" : conversation ? "conversation" : ""}`}
+              >
                 {home ? (
                   <div className="between sectionhead">
                     <h2>
@@ -738,21 +759,16 @@ function App() {
                     )}
                   </div>
                 )}
-                {page?.items.slice(0, home ? 6 : undefined).map((m) => (
-                  <Card
-                    key={m.id}
-                    message={m}
-                    me={me}
-                    archive={archive}
-                    space={me.spaces.find((s) => s.id === m.space_id)}
-                    busy={busy}
-                    compose={setModal}
-                    act={act}
-                    thread={(id) =>
-                      go({ section: archive ? "archive" : "inbox", thread: id })
-                    }
-                  />
-                ))}
+                {conversation && current ? (
+                  <ConversationLog
+                    key={current.id}
+                    latest={page?.items[0]?.id ?? 0}
+                  >
+                    {cards}
+                  </ConversationLog>
+                ) : (
+                  cards
+                )}
                 {page?.before && !home && (
                   <button
                     className="more ghost"
@@ -761,18 +777,15 @@ function App() {
                     更早的记录
                   </button>
                 )}
-                {current &&
-                  section === "inbox" &&
-                  !loc.thread &&
-                  !loc.before && (
-                    <SpaceComposer
-                      key={`${current.id}:${composerEpoch}`}
-                      me={me}
-                      space={current}
-                      expand={setModal}
-                      sent={reload}
-                    />
-                  )}
+                {inline && current && (
+                  <SpaceComposer
+                    key={`${current.id}:${composerEpoch}`}
+                    me={me}
+                    space={current}
+                    captureDrops={!modal && !keyOpen}
+                    sent={reload}
+                  />
+                )}
               </section>
               {home && (
                 <aside className="secondary">
@@ -876,7 +889,7 @@ function App() {
         </div>
       </main>
       {keyOpen && me.desktop && <BrowserKey close={() => setKeyOpen(false)} />}
-      {!modal && !driveView && (
+      {!modal && !driveView && !inline && (
         <DropFiles
           hint={
             archive || keyOpen

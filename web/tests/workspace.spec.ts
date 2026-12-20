@@ -2,6 +2,7 @@ import { test, expect } from "@playwright/test";
 import { execFileSync, spawn } from "node:child_process";
 import { randomInt } from "node:crypto";
 import { createServer } from "node:net";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { once } from "node:events";
 
@@ -237,7 +238,19 @@ for (const prefix of ["", "/muster"]) {
       await expect(drive.getByLabel("下载 result.txt")).toBeVisible();
       await drive.getByRole("button",{name:"预览",exact:true}).click();
       await expect(drive.locator("pre")).toHaveText("release evidence");
+      await drive.getByRole("button",{name:"网格视图"}).click();
+      await page.screenshot({path:info.outputPath("drive.png")});
       await drive.getByRole("button",{name:"关闭预览"}).click();
+      const folder=info.outputPath("fixtures","bundle"), nested=resolve(folder,"nested");
+      mkdirSync(nested,{recursive:true});
+      writeFileSync(resolve(nested,"note.txt"),"folder transfer");
+      await drive.locator("input[webkitdirectory]").setInputFiles(folder);
+      await button("开始 / 继续").click();
+      await expect(drive.locator(".drive-queue")).toContainText("bundle/nested/note.txt");
+      for(const name of ["bundle","nested"]){
+        await drive.locator("article").filter({hasText:name}).getByRole("button",{name:"打开"}).click();
+      }
+      await expect(drive.getByLabel("下载 note.txt")).toBeVisible();
       await page.setViewportSize({width:360,height:780});
       expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
       await page.setViewportSize({width:1380,height:860});
@@ -246,21 +259,24 @@ for (const prefix of ["", "/muster"]) {
       await page.getByLabel("发到 @Lin").fill("inline message");
       await button("发送消息").click();
       await expect(page.getByText("inline message",{exact:true})).toBeVisible();
-      await button("附件 / 待办").click();
-      await page.locator('dialog input[type=file]').setInputFiles(["batch-a.txt","batch-b.txt"].map(name=>({name,mimeType:"text/plain",buffer:Buffer.from(name)})));
+      await button("待办").click();
+      await page.getByLabel("交给谁处理").selectOption("Lin");
+      await page.locator('.space-composer input[type=file]').setInputFiles(["batch-a.txt","batch-b.txt"].map(name=>({name,mimeType:"text/plain",buffer:Buffer.from(name)})));
       // Lose the response after the last item commits. Retrying must not duplicate it.
       let posts=0;
       await page.route("**/api/v1/post",async route=>{
         if(++posts===2){await route.fetch();await route.abort("failed");}
         else await route.continue();
       });
-      await button("发送").click();
+      await button("指派待办").click();
       await expect(button("重试未确认项")).toBeVisible();
       await button("重试未确认项").click();
-      await expect(page.locator("dialog")).toHaveCount(0);
+      await expect(page.locator(".composer-files")).toHaveCount(0);
       const batch=JSON.parse(cli("Lin",["files"])).items.filter((m:{file:{name:string}})=>m.file.name.startsWith("batch-"));
       expect(batch).toHaveLength(2);
       expect(batch[0].reply).toBe(batch[1].id);
+      expect(batch[1].task.assignee).toBe("Lin");
+      await page.screenshot({path:info.outputPath("conversation.png")});
       const id = (await (await page.request.get(`${url}/api/v1/me`)).json())
         .device;
       admin("revoke", String(id));
@@ -286,6 +302,14 @@ for (const prefix of ["", "/muster"]) {
       cli("Lin",["send","--to","Guest","--text","live box delivery"]);
       await expect.poll(()=>traffic.includes("workspace"),{timeout:4000}).toBeTruthy();
       await expect(page.getByText("live box delivery",{exact:true})).toBeVisible({timeout:5000});
+      const guest=(await (await page.request.get(`${url}/api/v1/me`)).json()).device;
+      const closed=ws.waitForEvent("close",{timeout:5000});
+      admin("revoke",String(guest));
+      traffic.length=0;
+      cli("Lin",["send","--to","Guest","--text","after device revocation"]);
+      await closed;
+      expect(traffic).not.toContain("workspace");
+      expect((await page.request.get(`${url}/api/v1/me`)).status()).toBe(401);
       expect(errors).toEqual([]);
     } finally {
       if (child.exitCode === null) {

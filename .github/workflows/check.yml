@@ -39,7 +39,7 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           cargo build --release --locked
-          tar -czf muster-linux-x64.tar.gz web/dist docs deploy/Caddyfile deploy/Caddyfile.subpath deploy/muster.service deploy/muster-probe.service README.md -C target/release muster muster-server muster-release
+          python3 deploy/package-workspace.py linux-x64 --bin target/release --out muster-linux-x64.tar.gz
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:

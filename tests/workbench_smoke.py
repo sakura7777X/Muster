@@ -112,6 +112,23 @@ def exercise(bindir, web, root, large):
             cookie = r.headers["Set-Cookie"].split(";")[0]
         public = next(s["id"] for s in client("worker", "spaces") if s["kind"] == "public")
         client("worker", "mkdir", "/public/daily")
+        damaged = {"space":public,"path":"retry.txt","size":3,"sha":hashlib.sha256(b"yes").hexdigest()}
+        with api("drive/uploads",damaged,cookie=cookie) as r:
+            broken = json.load(r)["upload"]
+        with api(f"drive/uploads/{broken}?offset=0",b"bad","PUT",cookie) as r:
+            assert json.load(r)["offset"] == 3
+        try:
+            api(f"drive/uploads/{broken}/finish",{},cookie=cookie).close()
+        except urllib.error.HTTPError as e:
+            with e:
+                assert e.code == 422
+        else:
+            raise AssertionError("Published damaged bytes")
+        with api("drive/uploads",damaged,cookie=cookie) as r:
+            fresh = json.load(r)
+            assert fresh["upload"] != broken and fresh["offset"] == 0
+        with api("drive/uploads/"+fresh["upload"]+"/cancel",{},cookie=cookie):
+            pass
         upload = {"space": public, "path": "daily/report.bin", "size": size, "sha": sha}
         with api("drive/uploads", upload, cookie=cookie) as r:
             session = json.load(r)["upload"]
@@ -133,6 +150,10 @@ def exercise(bindir, web, root, large):
         client("peer", "pull", "/public/daily", root/"received")
         with (root/"received/report.bin").open("rb") as f:
             assert hashlib.file_digest(f, "sha256").hexdigest() == sha
+        collision = root/"collision"
+        (collision/"report.bin").mkdir(parents=True)
+        client("peer", "pull", "/public/daily", collision, fail=True)
+        assert list((collision/"report.bin").iterdir()) == []
         print(f"PASS {size} bytes: persisted offset {chunk}, resume, range download, SHA-256, ACL", flush=True)
         task = mcp("worker", "send", {"space": public, "text": "QA", "assignee": "Peer", "key": "workbench-mcp-send"})
         claimed = mcp("peer", "claim", {"id": task["id"], "version": 1, "key": "workbench-mcp-claim"})
@@ -149,7 +170,6 @@ def exercise(bindir, web, root, large):
         trash, = client("worker", "ls", "/public", "--trash")["items"]
         client("worker", "untrash", trash["id"])
         client("worker", "rm", "/public/notes.txt")
-        client("worker", "purge", trash["id"], "--confirmed")
         worker = client("worker", "status")["device"]
         client("worker", "daemon", "--once", fail=True)
         client("worker", "policy", "on")
@@ -180,6 +200,7 @@ def exercise(bindir, web, root, large):
         client("worker", "update", "apply", bundle, fail=True)
         print("PASS offline release signature, healthy activation, rollback and stale-sequence rejection", flush=True)
         admin("backup", root/"snapshot")
+        client("worker", "purge", trash["id"], "--confirmed")
     original = db
     db = root/"restored"
     admin("restore", root/"snapshot")
@@ -187,6 +208,11 @@ def exercise(bindir, web, root, large):
         client("worker", "check", fail=True)
         enroll("fresh", admin("invite", "Worker"))
         assert client("fresh", "ls", "/public/daily")["items"][0]["sha"] == sha
+        restored_trash, = client("fresh","ls","/public","--trash")["items"]
+        assert restored_trash["id"] == trash["id"]
+        client("fresh","untrash",restored_trash["id"])
+        client("fresh","pull","/public/notes.txt",root/"recovered-notes.txt")
+        assert (root/"recovered-notes.txt").read_bytes() == b"handoff"
         with (db/"objects"/session).open("rb") as f:
             assert hashlib.file_digest(f,"sha256").hexdigest() == sha
     db = original

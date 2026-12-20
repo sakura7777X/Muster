@@ -72,8 +72,8 @@ export type Page = {
 };
 
 const errors: Record<string, string> = {
-  chat_readonly:"会话归档为只读；请在原消息中管理附件",
-  directory_not_empty:"目录中还有文件或未完成的传输，请先移走它们",
+  chat_readonly: "会话归档为只读；请在原消息中管理附件",
+  directory_not_empty: "目录中还有文件或未完成的传输，请先移走它们",
   binding_denied: "PIN 或密钥不正确，或密钥已失效。请检查后重试。",
   pin_not_set: "请先在服务器为这个成员设置网页 PIN。",
   invalid_input: "请检查填写内容和附件名称",
@@ -169,6 +169,38 @@ export const when = (s: number) =>
     minute: "2-digit",
     hour12: false,
   });
+
+export type BatchProgress = { count: number; first?: number };
+export async function publishBatch(
+  meta: {
+    space: number;
+    text: string;
+    assign?: string;
+    reply?: number;
+    action?: string;
+    version?: number;
+  },
+  files: File[],
+  key: string,
+  progress: BatchProgress,
+  confirmed: (count: number) => void,
+) {
+  for (let i = progress.count; i < Math.max(1, files.length); i++) {
+    const result = await publish(
+      {
+        ...meta,
+        text: i === 0 ? meta.text : "",
+        assign: i === 0 ? meta.assign || null : null,
+        reply: i === 0 ? meta.reply : progress.first,
+      },
+      files[i] ?? null,
+      `${key}:${i}`,
+    );
+    if (i === 0) progress.first = result.id;
+    progress.count = i + 1;
+    confirmed(progress.count);
+  }
+}
 export const bytes = (size: number) =>
   size < 1024
     ? `${size} B`

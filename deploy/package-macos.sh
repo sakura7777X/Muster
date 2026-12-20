@@ -6,7 +6,9 @@ cd "$root"
 cargo build --release --locked --features desktop --bin muster-desktop --bin muster
 stage=$(mktemp -d)
 app="$stage/Muster.app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+printf '{"product":"Muster","version":"0.2.0","git":"%s","arch":"%s"}\n' \
+    "$(git rev-parse HEAD)" "$(uname -m)" > "$app/Contents/Resources/BUILD.json"
 cp target/release/muster-desktop target/release/muster "$app/Contents/MacOS/"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>

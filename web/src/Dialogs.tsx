@@ -11,7 +11,8 @@ import {
   api,
   bytes,
   describe,
-  publish,
+  publishBatch,
+  type BatchProgress,
   title,
   type Me,
   type Message,
@@ -114,7 +115,7 @@ export function Composer({
   const [files, setFiles] = useState<File[]>(draft.files ?? []);
   const [started, setStarted] = useState(false);
   const [completed, setCompleted] = useState(0);
-  const first = useRef<number | undefined>(undefined);
+  const progress = useRef<BatchProgress>({ count: 0 });
   const [fileError, setFileError] = useState("");
   const picker = useRef<HTMLInputElement>(null);
   const s = me.spaces.find((v) => v.id === space);
@@ -164,22 +165,20 @@ export function Composer({
         onSubmit={(e) =>
           submit(e, async (key) => {
             setStarted(true);
-            for (let i = completed; i < Math.max(1, files.length); i++) {
-              const result = await publish(
-                {
-                  space,
-                  text: i === 0 ? body : "",
-                  assign: i === 0 ? assign || null : null,
-                  reply: i === 0 ? reply?.id : first.current,
-                  action,
-                  version: action ? reply?.task?.version : undefined,
-                },
-                files[i] ?? null,
-                `${key}:${i}`,
-              );
-              if (i === 0) first.current = result.id;
-              setCompleted(i + 1);
-            }
+            await publishBatch(
+              {
+                space,
+                text: body,
+                assign,
+                reply: reply?.id,
+                action,
+                version: action ? reply?.task?.version : undefined,
+              },
+              files,
+              key,
+              progress.current,
+              setCompleted,
+            );
             success(space);
           })
         }

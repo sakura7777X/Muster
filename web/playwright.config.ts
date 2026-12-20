@@ -2,7 +2,7 @@ import { defineConfig } from "@playwright/test";
 
 export default defineConfig({
   testDir: "tests",
-  timeout: 60000,
+  timeout: process.env.CI ? 120000 : 60000,
   use: {
     channel: process.env.MUSTER_BROWSER,
     screenshot: "only-on-failure",

@@ -31,7 +31,7 @@ export function DropFiles({
           (item) => item.webkitGetAsEntry?.()?.isDirectory,
         )
       ) {
-        setError("请选择文件；文件夹请先打包再发送。");
+        setError("聊天只接受文件。要保留整个文件夹，请拖入「文件库」后引用。");
         return;
       }
       setError("");

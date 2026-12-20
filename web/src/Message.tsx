@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { bytes, title, when, type Me, type Message, type Space } from "./api";
 import type { Draft } from "./Dialogs";
+import { canPreviewImage, ImagePreview, MessageBody } from "./MessageBody";
 
 export function Avatar({ name }: { name: string }) {
   return (
@@ -67,18 +68,19 @@ export function Card({
         </button>
       )}
       {m.text && (
-        <p className="body">
+        <>
           {!archive && /^muster:file:\d+\n/.test(m.text) ? (
             <a
+              className="body drive-reference"
               download
               href={`./api/v1/drive/nodes/${m.text.split("\n")[0].slice(12)}`}
             >
               网盘文件 · {m.text.slice(m.text.indexOf("\n") + 1)}
             </a>
           ) : (
-            m.text
+            <MessageBody text={m.text} />
           )}
-        </p>
+        </>
       )}
       {!m.text && archive && <small>仅附件 · 查阅模式不展示文件</small>}
       {file && (
@@ -117,6 +119,16 @@ export function Card({
           )}
         </div>
       )}
+      {!archive &&
+        file &&
+        !file.removed &&
+        canPreviewImage(file.name, file.size) && (
+          <ImagePreview
+            name={file.name}
+            size={file.size}
+            url={`./api/v1/files/${m.id}`}
+          />
+        )}
       {t && (
         <div className={`task ${open ? "ongoing" : ""}`}>
           <div>

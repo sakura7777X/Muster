@@ -228,6 +228,9 @@ pub async fn finish(State(app): State<App>, h: HeaderMap, Path(id): Path<Uuid>) 
         .await
         .map_err(|_| INTERNAL)??;
     if expected != actual {
+        // A completed but corrupt session cannot be resumed from its final offset.
+        // Retire its reservation atomically so a retry can start a fresh object.
+        app.db.run(move |db| discard(db, &h, &id)).await?;
         return Err(Error(
             StatusCode::UNPROCESSABLE_ENTITY,
             "integrity_mismatch",
@@ -251,13 +254,17 @@ pub async fn finish(State(app): State<App>, h: HeaderMap, Path(id): Path<Uuid>) 
     let _ = app.events.send(super::live::Change::Drive(space));
     Ok(v)
 }
+fn discard(db: &Connection, h: &HeaderMap, id: &str) -> Result<()> {
+    session(db, h, id)?;
+    db.execute("INSERT INTO drive_garbage VALUES(?)", [id])?;
+    db.execute("DELETE FROM drive_uploads WHERE id=?", [id])?;
+    Ok(())
+}
 pub async fn abort(State(app): State<App>, h: HeaderMap, Path(id): Path<Uuid>) -> Data {
     let id = id.to_string();
     app.db
         .run(move |db| {
-            session(db, &h, &id)?;
-            db.execute("INSERT INTO drive_garbage VALUES(?)", [&id])?;
-            db.execute("DELETE FROM drive_uploads WHERE id=?", [id])?;
+            discard(db, &h, &id)?;
             Ok(Json(json!({"cancelled":true})))
         })
         .await
