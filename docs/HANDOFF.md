@@ -172,6 +172,17 @@
 | 页面 | [Access.tsx](../web/src/Access.tsx)、[Admin.tsx](../web/src/Admin.tsx)、[Update.tsx](../web/src/Update.tsx)，看板详情在 [Fleet.tsx](../web/src/Fleet.tsx) 的 `Detail` |
 | 数据库 v7 | [access.sql](../src/server/access.sql)：`access_grants`、`remote_sessions`、`ip_bans`、`releases`、`rollouts`，设备多了 `platform`、`bound_ip`、`bound_agent`；旧 `metric_grants` 已删除 |
 
+### 线上现场（2026-12-21 切换后）
+
+| 现场 | 状态 |
+|---|---|
+| 悉尼 12 号（中心） | `/opt/muster-0.3.0-fe3d75d`，drop-in `zzzz-030-fe3d75d.conf`，数据库版本 7，停写约 1.2 秒。切换前数据目录保留在 `/var/lib/muster-preserved-022-20261220T205035Z`，前后备份在 `/var/backups/muster/pre-030-…` 和 `post-030-…`。未完成的那份上传（已确认 16 MiB）逐字节核对后保留 |
+| 悉尼 7 号 | `/usr/local/bin/muster` 为 0.3.0（旧程序留作 `muster-0.2.2-0a74dd4`）；系统服务改为 `muster-daemon.service`，以 `muster managed -- daemon` 运行；旧的 `muster-probe.service` 已停用并改名保留。开关：资源上报开，共享夹关，远程访问关 |
+| 主人的 Windows | 程序在 `%LOCALAPPDATA%\Programs\Musterpp`（今后原地更新，快捷方式不用再改）；桌面和开始菜单快捷方式、`muster.exe` 命令行均为 0.3.0；旧快捷方式和命令行备份在 `before-0.3.0-fe3d75d`。开关：资源上报开，其余关 |
+| 发布签名 | 发布私钥在主人 Windows 的 `%USERPROFILE%\.muster-publisherelease.pk8`（**不在仓库、不在服务器**，需要另行备份）。公钥已在 Windows 和 7 号机登记。服务器已托管序号 30（0.3.0）的 Linux/Windows 命令行和 Windows 桌面端，尚未推送（各机已是这一版） |
+
+切换后经正式域名（经过 Caddy）实测：默认拒绝 → 7 号机本机开 `approve` → Windows 申请 → 7 号机本机批准 → `exec`、真实 OpenSSH 登录、`ps` 成功 → 撤销并关开关后再次被拒。原设备身份全部沿用，没有重新登记。
+
 ### 不要破坏的几条
 
 - **本机开关和批准记录只由本机进程写。** 不要加任何能远程修改 `local_policy.json` 或 `access.json` 的接口；服务器发来的 `revoke` 只能删除批准，不能增加。
