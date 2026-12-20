@@ -50,5 +50,5 @@ pub async fn enroll_device(
     )?;
     file.as_file().sync_all()?;
     file.persist_noclobber(path)?;
-    Ok(json!({"device":device}))
+    Ok(json!({"device":device,"role":result["role"]}))
 }

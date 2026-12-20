@@ -57,6 +57,12 @@ impl Hub {
     pub fn state(&self, device: i64) -> Option<&Value> {
         self.links.get(&device).map(|l| &l.state)
     }
+    pub fn states(&self) -> Vec<(i64, Value)> {
+        self.links
+            .iter()
+            .map(|(id, l)| (*id, l.state.clone()))
+            .collect()
+    }
     /// Connected machines that report the unattended `managed` mode.
     pub fn unattended(&self) -> Vec<i64> {
         self.links
@@ -78,6 +84,13 @@ impl App {
             .get(&device)
             .is_some_and(|l| l.tx.try_send(frame.to_string()).is_ok())
     }
+    /// How the server appears where a member's computer would be named.
+    pub fn host_name(&self) -> String {
+        match self.host_label.as_str() {
+            "" => "Server".into(),
+            label => label.into(),
+        }
+    }
     pub fn drop_sessions(&self, device: i64) {
         let _ = self.kills.send(Kill::Device(device));
         self.tell(device, json!({"t":"revoke","all":true}));
@@ -90,7 +103,13 @@ impl App {
     }
 }
 
-type Who = (String, i64, String);
+pub type Who = (String, i64, String);
+/// The name sessions opened from the server itself are recorded under. Member names
+/// cannot contain `@`.
+pub const HOST: &str = "@server";
+pub fn host() -> Who {
+    (HOST.into(), 0, "host".into())
+}
 async fn computer(app: &App, h: HeaderMap) -> Result<Who> {
     app.db
         .run(move |db| {
@@ -108,7 +127,8 @@ pub async fn link(
     h: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response> {
-    let (_, device, _) = computer(&app, h).await?;
+    let (_, device, _) = computer(&app, h.clone()).await?;
+    app.seen_from(device, &h);
     let slot = app.sockets.clone().try_acquire_owned().map_err(|_| BUSY)?;
     Ok(upgrade
         .max_frame_size(65536)
@@ -257,7 +277,7 @@ async fn inbound(app: &App, device: i64, text: &str) -> Result<()> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Open {
-    session: String,
+    pub session: String,
     device: i64,
     kind: String,
     #[serde(default)]
@@ -268,14 +288,15 @@ pub struct Open {
     signature: Option<String>,
 }
 
-struct Session {
+pub struct Session {
     id: String,
     who: String,
     from: i64,
     device: i64,
     scope: &'static str,
     grant: Option<i64>,
-    until: Option<i64>,
+    pub until: Option<i64>,
+    host: bool,
 }
 
 fn reason(e: Error) -> String {
@@ -288,7 +309,7 @@ fn reason(e: Error) -> String {
     .into()
 }
 
-async fn begin(
+pub async fn begin(
     app: &App,
     who: &Who,
     req: Open,
@@ -313,6 +334,8 @@ async fn begin(
         req.device,
     );
     let (grant, signature) = (req.grant, req.signature.clone());
+    let host = role == "host";
+    let host_label = app.host_name();
     let (basis, label) = app
         .db
         .run(move |db| {
@@ -325,7 +348,17 @@ async fn begin(
                 grant,
                 signature: signature.as_deref(),
             };
-            let basis = access::authorize(db, &site, &name, from, &ask)?;
+            // The server itself is not a member: it reaches every enrolled computer, and
+            // each computer's own switches still decide whether it answers.
+            let basis = if host {
+                access::enrolled(db, device)?;
+                access::Basis {
+                    grant: None,
+                    until: None,
+                }
+            } else {
+                access::authorize(db, &site, &name, from, &ask)?
+            };
             db.execute(
                 "INSERT INTO remote_sessions(id,requester,requester_device,device,kind,basis,grant_id,summary)
                  VALUES(?,?,?,?,?,?,?,?)",
@@ -333,11 +366,7 @@ async fn begin(
                     basis.grant, summary],
             )?;
             audit(db, &name, &format!("remote_{kind}"), device)?;
-            let label: String = db.query_row(
-                "SELECT coalesce(nullif(display_name,''),label) FROM devices WHERE id=?",
-                [from],
-                |r| r.get(0),
-            )?;
+            let label = access::label(db, from, &host_label)?;
             Ok((basis, label))
         })
         .await
@@ -350,6 +379,7 @@ async fn begin(
         scope,
         grant: basis.grant,
         until: basis.until,
+        host,
     };
     let (tx, rx) = oneshot::channel();
     let frame = json!({"t":"open","session":session.id,"kind":req.kind,"args":req.args,
@@ -384,7 +414,7 @@ async fn begin(
     }
 }
 
-async fn finish(app: &App, s: &Session, outcome: &str) {
+pub async fn finish(app: &App, s: &Session, outcome: &str) {
     let (id, outcome) = (s.id.clone(), outcome.to_owned());
     let _ = app
         .db
@@ -465,7 +495,7 @@ pub async fn accept(
         .into_response())
 }
 
-async fn relay(app: &App, s: &Session, a: WebSocket, b: WebSocket) -> &'static str {
+pub async fn relay(app: &App, s: &Session, a: WebSocket, b: WebSocket) -> &'static str {
     let (mut atx, mut arx) = a.split();
     let (mut btx, mut brx) = b.split();
     let mut kills = app.kills.subscribe();
@@ -502,11 +532,14 @@ async fn relay(app: &App, s: &Session, a: WebSocket, b: WebSocket) -> &'static s
                         _ => return "revoked",
                     },
                     _ = tick.tick() => {
-                        let (who, from, device, scope, grant) =
-                            (s.who.clone(), s.from, s.device, s.scope, s.grant);
+                        let (who, from, device, scope, grant, host) =
+                            (s.who.clone(), s.from, s.device, s.scope, s.grant, s.host);
                         let allowed = app
                             .db
-                            .run(move |db| access::still_allowed(db, &who, from, device, scope, grant))
+                            .run(move |db| match host {
+                                true => Ok(access::enrolled(db, device).is_ok()),
+                                false => access::still_allowed(db, &who, from, device, scope, grant),
+                            })
                             .await;
                         if !matches!(allowed, Ok(true)) {
                             let expired = s.until.is_some_and(|t| t <= super::live::now() as i64);

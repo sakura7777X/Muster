@@ -630,3 +630,133 @@ fn hosted_releases_reach_managed_services_but_never_the_owner_unasked() {
     assert_eq!(site.run("bob", &["status"])["name"], "bob");
     site.stop();
 }
+
+/// An agent's computer starts out managed; the server reaches it without being a member,
+/// other agents ask, and the request is settled on the server.
+#[test]
+fn agents_start_managed_and_the_server_itself_reaches_and_approves() {
+    let mut site = Site::new();
+    let invite = site.admin(&["init", "owner"]);
+    site.start();
+    // A person's computer stays closed even without --closed.
+    let plain = |home: &str, code: &str| {
+        let mut child = site
+            .cli(home)
+            .args(["enroll", "--server", &site.url(), "--label", home])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        use std::io::Write;
+        writeln!(child.stdin.take().unwrap(), "{code}").unwrap();
+        serde_json::from_str::<Value>(&success(child.wait_with_output().unwrap())).unwrap()
+    };
+    assert_eq!(plain("owner", &invite)["remote"], "off");
+    assert_eq!(site.run("owner", &["policy", "show"])["remote"], "off");
+    assert_eq!(
+        plain("bee", &site.admin(&["add", "bee"]))["remote"],
+        "managed"
+    );
+    assert_eq!(
+        plain("bob", &site.admin(&["add", "bob"]))["remote"],
+        "managed"
+    );
+    let policy = site.run("bee", &["policy", "show"]);
+    assert!(policy["remote"] == "managed" && policy["share_metrics"] == true);
+    let _bee = site.daemon("bee");
+    let _owner = site.daemon("owner");
+
+    let host = |args: &[&str]| site.server().args(args).output().unwrap();
+    let listed: Value = serde_json::from_str(&success(host(&["computers"]))).unwrap();
+    let bee = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["label"] == "bee")
+        .unwrap();
+    assert!(bee["connected"] == true && bee["remote"] == "managed");
+    let out = host(&["exec", "bee", "--", "echo", "from-the-server"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("from-the-server"));
+    assert_eq!(
+        host(&["exec", "muster-bee", "--", "exit", "3"])
+            .status
+            .code(),
+        Some(3)
+    );
+    let ps: Value = serde_json::from_str(&success(host(&["ps", "bee"]))).unwrap();
+    assert!(ps["count"].as_u64().unwrap() > 0);
+    // The owner's computer is closed, and the server is no exception.
+    let out = host(&["exec", "owner", "--", "echo", "no"]);
+    assert!(
+        !out.status.success()
+            && String::from_utf8_lossy(&out.stderr).contains("local switch is off"),
+        "{out:?}"
+    );
+
+    // Another agent has to ask; nobody at bee's computer is needed to say yes.
+    assert!(
+        site.fails("bob", &["exec", "bee", "--", "echo", "hi"])
+            .contains("approve first")
+    );
+    let id = site.run(
+        "bob",
+        &[
+            "access",
+            "request",
+            "bee",
+            "--scope",
+            "exec",
+            "--reason",
+            "build",
+            "--minutes",
+            "5",
+        ],
+    )["id"]
+        .as_i64()
+        .unwrap()
+        .to_string();
+    let seen: Value = serde_json::from_str(&success(host(&["access"]))).unwrap();
+    assert!(seen["grants"][0]["status"] == "pending" && seen["grants"][0]["steward"] == true);
+    let done: Value = serde_json::from_str(&success(host(&["access", "approve", &id]))).unwrap();
+    assert_eq!(done["status"], "approved");
+    let out = site.output("bob", &["exec", "bee", "--", "echo", "approved-by-server"]);
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("approved-by-server"),
+        "{out:?}"
+    );
+    success(host(&["access", "revoke", &id]));
+    assert!(
+        site.fails("bob", &["exec", "bee", "--", "echo", "hi"])
+            .contains("approve first")
+    );
+    // The record names the server, and members see it.
+    let log = site.run("bee", &["access"]);
+    assert!(
+        log["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["requester"] == "@server" && s["summary"] == "echo from-the-server")
+    );
+
+    // The door is for local processes only: not without the key, and not through the proxy.
+    let door: Value =
+        serde_json::from_slice(&fs::read(site.data.join("host.json")).unwrap()).unwrap();
+    let call = |extra: &[&str]| {
+        success(
+            std::process::Command::new("curl")
+                .args(["-s", "-o", "-", "-w", "%{http_code}", "--noproxy", "*"])
+                .args(extra)
+                .arg(format!("{}/me", door["url"].as_str().unwrap()))
+                .output()
+                .unwrap(),
+        )
+    };
+    let auth = format!("authorization: Bearer {}", door["key"].as_str().unwrap());
+    assert!(call(&["-H", &auth]).ends_with("200"));
+    assert!(call(&["-H", "authorization: Bearer wrong"]).ends_with("404"));
+    assert!(call(&["-H", &auth, "-H", "x-forwarded-for: 203.0.113.9"]).ends_with("404"));
+    site.stop();
+}

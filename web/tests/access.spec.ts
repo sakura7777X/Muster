@@ -62,7 +62,7 @@ test("access management, process list and bans", async ({ page }, info) => {
       )
       .toBeTruthy();
     const enroll = (member: string, label: string, code: string) =>
-      cli(member, ["enroll", "--server", url, "--label", label], code + "\n");
+      cli(member, ["enroll", "--server", url, "--label", label, "--closed"], code + "\n");
     enroll("Sakura", "Sakura-PC", invite);
     enroll("Main", "main-vps", admin("add", "Main", "--role", "chief"));
     enroll("Lin", "lin-box", admin("add", "Lin"));

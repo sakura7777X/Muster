@@ -22,7 +22,7 @@ import { api, bytes, describe, when, type Me } from "./api";
 import { DeviceMark } from "./Avatar";
 import { ProfileEditor } from "./Dashboard";
 import { Modal } from "./Dialogs";
-import { cities } from "./places";
+import { type Place, type Spot, spot } from "./places";
 import "./fleet.css";
 
 const Atlas = lazy(() => import("./Atlas"));
@@ -46,13 +46,18 @@ type Reading = Partial<Access> & {
 };
 type Snapshot = {
   at: number;
-  host: { label: string; city: string; sample: Reading } | null;
+  host: {
+    label: string;
+    city: string;
+    place?: Place | null;
+    sample: Reading;
+  } | null;
   items: Reading[];
 };
 type Node = {
   id: number;
   label: string;
-  city: string;
+  spot?: Spot;
   online: boolean;
   state: string;
   last?: Sample | null;
@@ -72,8 +77,6 @@ function age(s: number) {
 const rate = (n: number | null) => (n == null ? "—" : `${bytes(n)}/s`);
 const pct = (n: number, t: number) =>
   t > 0 ? Math.max(0, Math.min(100, Math.round((100 * n) / t))) : null;
-const place = (key: string) =>
-  Object.hasOwn(cities, key) ? cities[key][0] : "";
 
 function Load({ sample: s }: { sample: Sample }) {
   const mem = pct(s.mem_used, s.mem_total),
@@ -196,7 +199,7 @@ function machine(
     device: d,
     id: d?.id ?? 0,
     label: d?.label || info?.host?.label || location.hostname,
-    city: d?.city ?? info?.host?.city ?? "",
+    spot: d ? spot(d.place, d.city) : spot(info?.host?.place, info?.host?.city),
     readable: read?.readable,
     access: read,
     online,
@@ -232,7 +235,7 @@ function NodeCard({
               ? `${d.member} · ${d.kind === "web" ? "浏览器" : here && me.desktop ? "桌面" : "客户端"}`
               : "中心服务器"}
             {here ? " · 本机" : ""}
-            {place(n.city) && ` · ${place(n.city)}`}
+            {n.spot && ` · ${n.spot.name}`}
           </small>
         </div>
         <span
@@ -326,12 +329,12 @@ export function Fleet({
   const selected = nodes.find((n) => n.id === detail);
   const visible = nodes.filter(
     (n) =>
-      (!city || city === n.city) &&
+      (!city || city === n.spot?.key) &&
       [
         n.label,
         n.device?.enrolled_label,
         n.device?.note,
-        place(n.city),
+        n.spot?.name,
         n.device?.member,
       ]
         .join(" ")
@@ -339,9 +342,11 @@ export function Fleet({
         .includes(q.trim().toLowerCase()),
   );
   const connected = nodes.filter((n) => n.online).length;
-  const regions = [...new Set(nodes.map((n) => n.city).filter(place))];
+  const regions = [...new Set(nodes.flatMap((n) => n.spot?.key ?? []))];
   const metrics = nodes.filter((n) => n.current);
-  const unplaced = nodes.filter((n) => !place(n.city)).length;
+  const unplaced = nodes.filter(
+    (n) => !n.spot && n.device?.kind !== "web",
+  ).length;
   function view(v: boolean) {
     setMap(v);
     pick("");
@@ -417,13 +422,13 @@ export function Fleet({
                 {data ? `${connected} 台在线` : "连接中"}
               </span>
               {unplaced > 0 && (
-                <span title="在设备的「编辑」里选择城市后，会出现在地图上">
-                  {unplaced} 台未设置城市，不在地图上
+                <span title="位置按电脑连接时的公网 IP 自动判断，电脑下次连接后出现在地图上">
+                  {unplaced} 台尚未定位
                 </span>
               )}
               {!!city && (
                 <button onClick={() => pick("")}>
-                  {place(city)} · 清除筛选
+                  {nodes.find((n) => n.spot?.key === city)?.spot?.name} · 清除筛选
                 </button>
               )}
             </div>

@@ -47,6 +47,10 @@ enum Command {
         server: String,
         #[arg(long)]
         label: String,
+        /// Keep this computer closed: no resource reports, no commands, no SSH.
+        /// Without it, an agent's computer starts in managed mode.
+        #[arg(long)]
+        closed: bool,
     },
     /// One-shot startup summary, without message contents or read receipts.
     Check,
@@ -923,7 +927,35 @@ async fn main() -> Result<()> {
             }
             json!({"reported":true})
         }
-        Command::Enroll { server, label } => enroll(&http, &path, &server, &label).await?,
+        Command::Enroll {
+            server,
+            label,
+            closed,
+        } => {
+            let mut result = enroll(&http, &path, &server, &label).await?;
+            // Agents' computers are mostly unattended, so they start out reachable by the
+            // workspace: the server's administrator directly, other members only after the
+            // workspace approves their request. A person's own computer stays closed.
+            let unattended =
+                !closed && result["role"] != "owner" && !root.join("local_policy.json").exists();
+            if unattended {
+                use muster::policy::{LocalPolicy, Remote};
+                LocalPolicy {
+                    share_metrics: true,
+                    remote: Remote::Managed,
+                    ..Default::default()
+                }
+                .save(&root)?;
+                eprintln!(
+                    "This computer is in managed mode: the workspace's administrator can run commands and SSH here; other members must ask the workspace first."
+                );
+                eprintln!(
+                    "Start `muster daemon` to be reachable. `muster policy remote off` closes it."
+                );
+            }
+            result["remote"] = json!(if unattended { "managed" } else { "off" });
+            result
+        }
         // These own the terminal: nothing but the session may reach stdout.
         Command::Proxy { target } => {
             let api = Api::connect(http, &path, None).await?;

@@ -25,6 +25,8 @@ export type Me = {
     enrolled_label: string;
     probe_at?: number | null;
     city?: string;
+    place?: { name: string; country?: string; lat: number; lon: number } | null;
+    ip?: string;
     note: string;
     icon: string;
     avatar?: string | null;

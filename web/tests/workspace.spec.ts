@@ -69,7 +69,7 @@ for (const prefix of ["", "/muster"]) {
       for (const member of ["Lin", "Mira"])
         cli(
           member,
-          ["enroll", "--server", url, "--label", member],
+          ["enroll", "--server", url, "--label", member, "--closed"],
           admin("add", member) + "\n",
         );
       cli("Lin", ["send", "--to", "Mira", "--text", "仅查阅可见"]);
@@ -229,9 +229,19 @@ for (const prefix of ["", "/muster"]) {
       await button("编辑设备 Lin").click();
       await page.getByLabel("显示名称").fill("Lab workstation");
       await page.getByLabel("备注").fill("Isolated lab");
-      await page.getByLabel("地图城市").selectOption("tokyo");
+      // Places come from the address a computer connects from; nobody picks a city.
+      await expect(page.getByLabel("地图城市")).toHaveCount(0);
+      await expect(page.getByLabel(/^位置/)).toHaveValue("下次连接后自动定位");
       await button("保存资料").click();
       await expect(page.getByRole("heading",{name:"Lab workstation"})).toBeVisible();
+      await expect(page.getByText("台尚未定位")).toBeVisible();
+      // A city stored by an earlier version still places the machine.
+      expect(await page.evaluate(async()=>{
+        const me=await (await fetch("api/v1/me")).json();
+        const d=me.devices.find((v:{member:string})=>v.member==="Lin");
+        return (await fetch(`api/v1/devices/${d.id}/profile`,{method:"POST",headers:{"content-type":"application/json","idempotency-key":crypto.randomUUID()},
+          body:JSON.stringify({display_name:"Lab workstation",note:"Isolated lab",icon:"auto",city:"tokyo"})})).status;
+      })).toBe(200);
       await expect(page.getByText("Isolated lab")).toBeVisible();
       await expect(button("东京 1 台")).toBeVisible();
       await expect(page.locator(".atlas-route")).toHaveCount(1);

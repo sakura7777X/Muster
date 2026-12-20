@@ -13,11 +13,11 @@ use serde_json::{Value, json};
 
 use super::{
     App,
-    auth::{Actor, actor},
+    auth::actor,
     db::*,
     feed::key,
     live::Change,
-    remote::Kill,
+    remote::{HOST, Kill},
 };
 
 pub const APPROVAL: Error = Error(StatusCode::FORBIDDEN, "approval_required");
@@ -68,6 +68,16 @@ pub fn rights(db: &Connection, who: &str, device: i64) -> Result<Rights> {
         control,
         request: !same && peer(&mine) && peer(&role),
     })
+}
+
+/// An enrolled, active computer (not a browser).
+pub fn enrolled(db: &Connection, device: i64) -> Result<()> {
+    Ok(db.query_row(
+        "SELECT 1 FROM devices d JOIN members m ON m.name=d.member
+         WHERE d.id=? AND d.active=1 AND d.kind='cli' AND m.enabled=1",
+        [device],
+        |_| Ok(()),
+    )?)
 }
 
 pub struct Basis {
@@ -322,7 +332,11 @@ pub async fn decide(
     Path((id, op)): Path<(i64, String)>,
     body: Option<Json<Decision>>,
 ) -> Data {
-    let Json(body) = body.unwrap_or_default();
+    settle(app, Some(h), id, op, body.unwrap_or_default().0).await
+}
+
+/// `who` is a member's request, or `None` when the decision is made on the server itself.
+pub async fn settle(app: App, who: Option<HeaderMap>, id: i64, op: String, body: Decision) -> Data {
     let site = app.site.clone();
     // Unattended machines in `managed` mode take the workspace's word, so their requests
     // can be decided from any session of someone who already administers them.
@@ -330,7 +344,13 @@ pub async fn decide(
     let (device, status) = app
         .db
         .run(move |db| {
-            let me = actor(db, &h)?;
+            let (name, owner, host) = match &who {
+                Some(h) => {
+                    let me = actor(db, h)?;
+                    (me.name, me.owner, false)
+                }
+                None => (HOST.to_owned(), true, true),
+            };
             let mut g = db.query_row(
                 "SELECT g.requester,g.requester_device,g.requester_key,g.device,g.scope,g.seconds,
                  g.status,d.member,d.credential FROM access_grants g JOIN devices d ON d.id=g.device
@@ -354,9 +374,9 @@ pub async fn decide(
                     })
                 },
             )?;
-            let target = g.owner == me.name;
+            let target = g.owner == name;
             let device = g.terms.target;
-            let steward = target || rights(db, &me.name, device).is_ok_and(|r| r.control);
+            let steward = host || target || rights(db, &name, device).is_ok_and(|r| r.control);
             let status = match (op.as_str(), g.status.as_str()) {
                 ("approve", "pending") if steward => {
                     let at: i64 = db.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
@@ -390,7 +410,7 @@ pub async fn decide(
                 }
                 ("deny", "pending") if steward => "denied",
                 ("revoke", "pending" | "approved")
-                    if steward || g.terms.requester == me.name || me.owner =>
+                    if steward || g.terms.requester == name || owner =>
                 {
                     "revoked"
                 }
@@ -400,7 +420,7 @@ pub async fn decide(
                 "UPDATE access_grants SET status=?,decided=unixepoch() WHERE id=?",
                 params![status, id],
             )?;
-            audit(db, &me.name, &format!("access_{status}"), id)?;
+            audit(db, &name, &format!("access_{status}"), id)?;
             Ok((device, status))
         })
         .await?;
@@ -458,7 +478,11 @@ pub async fn cutoff(State(app): State<App>, h: HeaderMap, body: Option<Json<Cuto
     Ok(Json(json!({"devices":devices})))
 }
 
-fn label(db: &Connection, id: i64) -> rusqlite::Result<String> {
+/// Device 0 is the server itself.
+pub fn label(db: &Connection, id: i64, host: &str) -> rusqlite::Result<String> {
+    if id == 0 {
+        return Ok(host.to_owned());
+    }
     db.query_row(
         "SELECT coalesce(nullif(display_name,''),label) FROM devices WHERE id=?",
         [id],
@@ -466,7 +490,8 @@ fn label(db: &Connection, id: i64) -> rusqlite::Result<String> {
     )
 }
 
-pub fn overview(db: &Connection, me: &Actor) -> Result<Value> {
+/// What `name` may see; `all` for the owner and for the server itself.
+pub fn overview(db: &Connection, name: &str, all: bool, host: &str) -> Result<Value> {
     let grants = rows(
         db,
         "SELECT g.id,g.requester,g.requester_device,g.requester_key,g.device,d.member,g.scope,g.reason,
@@ -474,14 +499,14 @@ pub fn overview(db: &Connection, me: &Actor) -> Result<Value> {
          WHERE (g.requester=?1 OR d.member=?1 OR ?2) AND d.active=1
          AND (g.status IN ('pending','approved') AND g.expires>unixepoch() OR g.created>unixepoch()-7*86400)
          ORDER BY g.id DESC LIMIT 120",
-        params![me.name, me.owner],
+        params![name, all],
         |r| {
             let (from, device): (i64, i64) = (r.get(2)?, r.get(4)?);
             let target: String = r.get(5)?;
             Ok(json!({"id":r.get::<_,i64>(0)?,"requester":r.get::<_,String>(1)?,"from":from,
-                "from_label":label(db,from)?,"key":r.get::<_,String>(3)?,"device":device,
-                "device_label":label(db,device)?,"incoming":target==me.name,"target":target,
-                "steward":target==me.name||rights(db,&me.name,device).is_ok_and(|r|r.control),
+                "from_label":label(db,from,host)?,"key":r.get::<_,String>(3)?,"device":device,
+                "device_label":label(db,device,host)?,"incoming":target==name,"target":target,
+                "steward":name==HOST||target==name||rights(db,name,device).is_ok_and(|r|r.control),
                 "scope":r.get::<_,String>(6)?,"reason":r.get::<_,String>(7)?,"seconds":r.get::<_,i64>(8)?,
                 "status":r.get::<_,String>(9)?,"created":r.get::<_,i64>(10)?,"expires":r.get::<_,i64>(11)?,
                 "decided":r.get::<_,Option<i64>>(12)?}))
@@ -492,13 +517,13 @@ pub fn overview(db: &Connection, me: &Actor) -> Result<Value> {
         "SELECT s.id,s.requester,s.requester_device,s.device,d.member,s.kind,s.basis,s.grant_id,s.summary,
          s.started,s.ended,s.outcome FROM remote_sessions s JOIN devices d ON d.id=s.device
          WHERE s.requester=?1 OR d.member=?1 OR ?2 ORDER BY s.started DESC,s.rowid DESC LIMIT 80",
-        params![me.name, me.owner],
+        params![name, all],
         |r| {
             let (from, device): (i64, i64) = (r.get(2)?, r.get(3)?);
             let target: String = r.get(4)?;
             Ok(json!({"id":r.get::<_,String>(0)?,"requester":r.get::<_,String>(1)?,
-                "from_label":label(db,from)?,"device":device,"device_label":label(db,device)?,
-                "incoming":target==me.name,"target":target,"kind":r.get::<_,String>(5)?,
+                "from_label":label(db,from,host)?,"device":device,"device_label":label(db,device,host)?,
+                "incoming":target==name,"target":target,"kind":r.get::<_,String>(5)?,
                 "basis":r.get::<_,String>(6)?,"grant":r.get::<_,Option<i64>>(7)?,
                 "summary":r.get::<_,String>(8)?,"started":r.get::<_,i64>(9)?,
                 "ended":r.get::<_,Option<i64>>(10)?,"outcome":r.get::<_,String>(11)?}))
@@ -509,7 +534,11 @@ pub fn overview(db: &Connection, me: &Actor) -> Result<Value> {
 }
 
 pub async fn list(State(app): State<App>, h: HeaderMap) -> Data {
+    let host = app.host_name();
     app.db
-        .run(move |db| Ok(Json(overview(db, &actor(db, &h)?)?)))
+        .run(move |db| {
+            let me = actor(db, &h)?;
+            Ok(Json(overview(db, &me.name, me.owner, &host)?))
+        })
         .await
 }

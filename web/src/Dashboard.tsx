@@ -14,7 +14,6 @@ import {
 import { api, describe, when, type Me } from "./api";
 import { AvatarEditor, DeviceMark } from "./Avatar";
 import { Modal } from "./Dialogs";
-import { cities } from "./places";
 
 export function Statistics({
   me,
@@ -191,15 +190,17 @@ export function ProfileEditor({
             />
           </label>
           <label>
-            地图城市 · 仅主人可见
-            <select name="city" defaultValue={d.city || ""}>
-              <option value="">不标注位置</option>
-              {Object.entries(cities).map(([key, [name]]) => (
-                <option key={key} value={key}>
-                  {name}
-                </option>
-              ))}
-            </select>
+            位置 · 按连接时的公网 IP 自动判断
+            <input
+              disabled
+              value={
+                d.place
+                  ? [d.place.name, d.place.country, d.ip]
+                      .filter((v, i, a) => v && a.indexOf(v) === i)
+                      .join(" · ")
+                  : "下次连接后自动定位"
+              }
+            />
           </label>
           <label>
             设备图标

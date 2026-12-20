@@ -344,7 +344,7 @@ function RequestForm({
               !reading(target.id)?.linked
                 ? "这台电脑的后台服务没有连接，暂时无法访问。"
                 : mode === "managed"
-                  ? "这台电脑无人值守，由主人在「访问管理」批准后生效，到期自动断开。"
+                  ? "这台电脑是托管的，不需要有人在它旁边：由主人在「访问管理」或管理员在服务器上批准，到期自动断开。"
                   : mode === "approve"
                     ? `需要 ${target.member} 在那台电脑上批准，到期自动断开。`
                     : "这台电脑还没有打开远程访问，对方打开并批准后才生效。"
@@ -358,6 +358,9 @@ function RequestForm({
 }
 
 function who(g: { requester: string; from_label: string }) {
+  // Sessions opened on the server itself have no member behind them.
+  if (g.requester === "@server")
+    return g.from_label === "Server" ? "服务器" : `服务器 · ${g.from_label}`;
   return `${g.requester} · ${g.from_label}`;
 }
 
@@ -464,7 +467,7 @@ export function Access({ me, preset }: { me: Me; preset?: number }) {
         <div>
           <h1>访问管理</h1>
           <p>
-            有人值守的电脑由本机开关和本机批准决定；设为托管的无人值守电脑，在这里批准。
+            Agent 的电脑默认托管：服务器可以直接操作，其他成员的申请在这里或服务器上批准。个人电脑由本机开关和本机批准决定。
           </p>
         </div>
         {mine.length > 0 && (
@@ -534,7 +537,7 @@ export function Access({ me, preset }: { me: Me; preset?: number }) {
                       [
                         "managed",
                         "托管",
-                        "无人值守的云电脑：由主人在工作区批准",
+                        "Agent 的云电脑：服务器直接操作，其他成员的申请由工作区批准",
                       ],
                     ] as const
                   ).map(([value, name, hint]) => (

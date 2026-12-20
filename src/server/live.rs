@@ -146,7 +146,8 @@ pub async fn fleet(State(app): State<App>, h: HeaderMap) -> Data {
                 items.push(item);
             }
             let host = me.owner.then(
-                || json!({"label":app.host_label,"city":app.host_city,"sample":snapshot(HOST,true)}),
+                || json!({"label":app.host_label,"city":app.host_city,"sample":snapshot(HOST,true),
+                    "place":app.host_place.lock().ok().and_then(|p|p.clone()).filter(|_|app.host_city.is_empty())}),
             );
             Ok(Json(json!({"at":at,"host":host,"items":items})))
         })

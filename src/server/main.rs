@@ -6,8 +6,11 @@ mod browser;
 mod db;
 mod drive;
 mod feed;
+mod geo;
+mod host;
 mod live;
 mod manage;
+mod operator;
 mod post;
 mod remote;
 mod updates;
@@ -145,6 +148,56 @@ enum Command {
         host_label: String,
         #[arg(long, env = "MUSTER_HOST_CITY", default_value = "")]
         host_city: String,
+        /// Do not resolve connecting addresses to an approximate place for the board.
+        #[arg(long, env = "MUSTER_NO_GEO")]
+        no_geo: bool,
+    },
+    /// Computers this server can reach, and whether each is connected.
+    Computers,
+    /// Run a command on an enrolled computer, straight from this server.
+    Exec {
+        target: String,
+        #[arg(long, default_value_t = 600)]
+        timeout: u64,
+        #[arg(long)]
+        cwd: Option<String>,
+        /// One JSON result instead of streamed output.
+        #[arg(long)]
+        json: bool,
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
+    /// An interactive terminal on an enrolled computer.
+    Shell {
+        target: String,
+    },
+    /// SSH ProxyCommand: `ProxyCommand muster-server --data <dir> proxy %n`.
+    Proxy {
+        target: String,
+    },
+    /// The busiest processes on an enrolled computer.
+    Ps {
+        target: String,
+    },
+    /// Fetch a file from a computer's shared folder.
+    Get {
+        target: String,
+        path: String,
+        #[arg(long, default_value = ".")]
+        out: PathBuf,
+    },
+    /// Send a file into a computer's shared folder.
+    Put {
+        target: String,
+        file: PathBuf,
+        #[arg(long, default_value = "")]
+        path: String,
+    },
+    /// Requests between members: list them, or approve, deny or revoke one by number.
+    Access {
+        #[arg(value_parser = ["list", "approve", "deny", "revoke"], default_value = "list")]
+        action: String,
+        id: Option<i64>,
     },
 }
 
@@ -185,6 +238,11 @@ struct App {
     probes: Arc<Mutex<live::Probes>>,
     host_label: String,
     host_city: String,
+    host_place: Arc<Mutex<Option<serde_json::Value>>>,
+    /// The address each computer was last seen from, so a place is looked up once.
+    addresses: Arc<Mutex<std::collections::HashMap<i64, String>>>,
+    geo: Option<reqwest::Client>,
+    host_key: Arc<str>,
     hub: Arc<Mutex<remote::Hub>>,
     kills: tokio::sync::broadcast::Sender<remote::Kill>,
     remotes: Arc<Semaphore>,
@@ -237,9 +295,13 @@ async fn main() -> Result<()> {
         proxy_client_ip,
         host_label,
         host_city,
+        no_geo,
     } = command
     else {
-        return admin::execute(&data, command);
+        return match operator::run(&data, command).await? {
+            Some(command) => admin::execute(&data, command),
+            None => Ok(()),
+        };
     };
     let site = site_url(&site)?;
     let url = Url::parse(&site)?;
@@ -270,7 +332,7 @@ async fn main() -> Result<()> {
     )?;
     let app = App {
         db: Db(Arc::new(Mutex::new(conn))),
-        root: data,
+        root: data.clone(),
         origin,
         site: site.clone(),
         cookie_path: format!("{prefix}/"),
@@ -285,12 +347,19 @@ async fn main() -> Result<()> {
         probes: Default::default(),
         host_label,
         host_city,
+        host_place: Default::default(),
+        addresses: Default::default(),
+        geo: (!no_geo).then(geo::client).flatten(),
+        host_key: host::announce(&data, port, &prefix)?.into(),
         hub: Default::default(),
         kills: tokio::sync::broadcast::channel(64).0,
         remotes: Arc::new(Semaphore::new(64)),
     };
     tokio::spawn(live::sample_host(app.clone()));
     tokio::spawn(drive::janitor(app.clone()));
+    if app.geo.is_some() && app.host_city.is_empty() {
+        tokio::spawn(geo::locate_host(app.clone()));
+    }
     let api = Router::new()
         .route("/health", get(async || Json(json!({"version":VERSION}))))
         .route("/enroll", post(auth::enroll))
@@ -323,6 +392,12 @@ async fn main() -> Result<()> {
         .route("/access/grants", post(access::request))
         .route("/access/grants/{id}/{op}", post(access::decide))
         .route("/access/cutoff", post(access::cutoff))
+        .route("/host/me", get(host::computers))
+        .route("/host/fleet", get(host::fleet))
+        .route("/host/access", get(host::list))
+        .route("/host/access/route", get(host::route))
+        .route("/host/access/grants/{id}/{op}", post(host::decide))
+        .route("/host/remote/open", get(host::open))
         .route("/updates/check", get(updates::check))
         .route(
             "/updates/{platform}/{artifact}/{sequence}/{file}",

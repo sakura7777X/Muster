@@ -175,7 +175,12 @@ pub async fn enroll(State(app): State<App>, Json(req): Json<Enrollment>) -> Data
     app.db
         .run(move |db| {
             let id = register(db, &digest(req.invite), &req.label, &req.key, &req.version)?;
-            Ok(Json(json!({"device":id})))
+            let role: String = db.query_row(
+                "SELECT role FROM members m JOIN devices d ON d.member=m.name WHERE d.id=?",
+                [id],
+                |r| r.get(0),
+            )?;
+            Ok(Json(json!({"device":id,"role":role})))
         })
         .await
 }
@@ -223,8 +228,9 @@ pub struct Login {
     signature: String,
     version: String,
 }
-pub async fn login(State(app): State<App>, Json(req): Json<Login>) -> Data {
+pub async fn login(State(app): State<App>, h: HeaderMap, Json(req): Json<Login>) -> Data {
     let device = app.consume(&req.nonce)?;
+    app.seen_from(device, &h);
     if req.version.len() > 40 {
         return Err(BAD);
     }
@@ -285,6 +291,7 @@ async fn desktop_session(app: &App, headers: &HeaderMap) -> Result<String> {
         .and_then(|h| h.split_once('.'))
         .ok_or(AUTH)?;
     let device = app.consume(nonce)?;
+    app.seen_from(device, headers);
     let input = desktop_input(&app.site, device, nonce);
     let signature = signature.to_owned();
     app.db

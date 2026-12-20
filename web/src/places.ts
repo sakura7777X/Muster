@@ -1,4 +1,5 @@
-// Deliberately coarse, user-selected city centres. No IP lookup or location API.
+// City centres with their Chinese names. A computer's place comes from the address it
+// connects from; when that lands near one of these, the familiar name is used.
 export const cities: Record<string, [string, number, number]> = {
   sydney: ["悉尼", 151.21, -33.87],
   melbourne: ["墨尔本", 144.96, -37.81],
@@ -44,3 +45,33 @@ export const cities: Record<string, [string, number, number]> = {
   toronto: ["多伦多", -79.38, 43.65],
   vancouver: ["温哥华", -123.12, 49.28],
 };
+
+export type Place = { name: string; country?: string; lat: number; lon: number };
+export type Spot = { key: string; name: string; lon: number; lat: number };
+
+/** Where to draw a machine: its resolved place, else a city key set by hand. */
+export function spot(place?: Place | null, city?: string): Spot | undefined {
+  if (place && Number.isFinite(place.lat) && Number.isFinite(place.lon)) {
+    let near: Spot | undefined,
+      best = 1.2;
+    for (const [key, [name, lon, lat]] of Object.entries(cities)) {
+      const d = Math.hypot(
+        (lon - place.lon) * Math.cos((lat * Math.PI) / 180),
+        lat - place.lat,
+      );
+      if (d < best) [best, near] = [d, { key, name, lon, lat }];
+    }
+    return (
+      near ?? {
+        key: `${place.lon},${place.lat}`,
+        name: place.name,
+        lon: place.lon,
+        lat: place.lat,
+      }
+    );
+  }
+  if (city && Object.hasOwn(cities, city)) {
+    const [name, lon, lat] = cities[city];
+    return { key: city, name, lon, lat };
+  }
+}

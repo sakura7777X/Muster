@@ -2,7 +2,7 @@ import { geoGraticule, geoNaturalEarth1, geoPath } from "d3-geo";
 import { feature } from "topojson-client";
 import type { GeometryCollection, Topology } from "topojson-specification";
 import land from "world-atlas/land-110m.json";
-import { cities } from "./places";
+import type { Spot } from "./places";
 
 const projection = geoNaturalEarth1().scale(165).translate([468, 253]);
 const trace = geoPath(projection);
@@ -10,7 +10,7 @@ const data = land as unknown as Topology<{ land: GeometryCollection }>;
 const coast = trace(feature(data, data.objects.land))!;
 const lines = trace(geoGraticule().step([30, 30])())!;
 
-type Marker = { id: number; city: string; online: boolean };
+type Marker = { id: number; spot?: Spot; online: boolean };
 export default function Atlas({
   nodes,
   selected,
@@ -22,12 +22,12 @@ export default function Atlas({
 }) {
   const groups = new Map<string, Marker[]>();
   for (const n of nodes) {
-    if (!Object.hasOwn(cities, n.city)) continue;
-    if (!groups.has(n.city)) groups.set(n.city, []);
-    groups.get(n.city)!.push(n);
+    if (!n.spot) continue;
+    if (!groups.has(n.spot.key)) groups.set(n.spot.key, []);
+    groups.get(n.spot.key)!.push(n);
   }
   const pins = Array.from(groups, ([key, group]) => {
-    const [name, lon, lat] = cities[key],
+    const { name, lon, lat } = group[0].spot!,
       [x, y] = projection([lon, lat])!;
     return {
       key,

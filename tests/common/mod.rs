@@ -115,7 +115,14 @@ impl Site {
     pub fn enroll(&self, home: &str, code: &str) -> Output {
         let mut child = self
             .cli(home)
-            .args(["enroll", "--server", &self.url(), "--label", home])
+            .args([
+                "enroll",
+                "--server",
+                &self.url(),
+                "--label",
+                home,
+                "--closed",
+            ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
