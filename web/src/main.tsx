@@ -22,6 +22,7 @@ import {
   LayoutDashboard,
   LogOut,
   LockKeyhole,
+  Gauge,
   Monitor,
   Paperclip,
   Plus,
@@ -50,7 +51,8 @@ import { EclipseToggle } from "./components/eclipse-toggle";
 import { ThemeProvider } from "./lib/theme";
 import { Frame } from "./Frame";
 import { DropFiles } from "./DropFiles";
-import { DeviceList, Statistics, EmptyArt } from "./Dashboard";
+import { RecentDevices, Statistics, EmptyArt } from "./Dashboard";
+import { Fleet } from "./Fleet";
 import { Avatar, Card } from "./Message";
 import { SpaceComposer } from "./SpaceComposer";
 import { ConversationLog } from "./Conversation";
@@ -62,7 +64,7 @@ const nav = {
   home: ["工作台", LayoutDashboard],
   inbox: ["收件箱", Inbox],
   files: ["文件库", Files],
-  devices: ["设备", Monitor],
+  devices: ["看板", Gauge],
   archive: ["消息查阅", Archive],
 } as const;
 type Section = keyof typeof nav;
@@ -529,19 +531,18 @@ function App() {
           )}
         </header>
         <div className="workspace">
-          <div className="between page-head">
-            <div>
-              <h1>{nav[section][0]}</h1>
-              <p>
-                {home
-                  ? new Date().toLocaleDateString("zh-CN", {
-                      year: "numeric",
-                      month: "long",
-                      day: "numeric",
-                      weekday: "long",
-                    })
-                  : devices
-                    ? "按最近使用时间排列，不代表设备持续在线"
+          {!devices && (
+            <div className="between page-head">
+              <div>
+                <h1>{nav[section][0]}</h1>
+                <p>
+                  {home
+                    ? new Date().toLocaleDateString("zh-CN", {
+                        year: "numeric",
+                        month: "long",
+                        day: "numeric",
+                        weekday: "long",
+                      })
                     : archive
                       ? "只读 · 不改变已读状态，不展示附件或私人文件"
                       : current
@@ -549,31 +550,32 @@ function App() {
                         : isFiles
                           ? "会话附件与个人文件"
                           : "消息、回复与待办"}
-              </p>
-            </div>
-            {isFiles && (
-              <button
-                className="ghost"
-                onClick={() => setAttachmentView(!attachmentView)}
-              >
-                {driveView ? "会话附件" : "空间网盘"}
-              </button>
-            )}
-            {!archive && !devices && !driveView && (
-              <div className="row">
-                {home && me.can_project && (
-                  <button className="ghost new-project" onClick={project}>
-                    <FolderPlus />
-                    新建项目
-                  </button>
-                )}
-                <button className="primary" onClick={compose}>
-                  <Plus />
-                  {isFiles ? "上传文件" : "新消息"}
-                </button>
+                </p>
               </div>
-            )}
-          </div>
+              {isFiles && (
+                <button
+                  className="ghost"
+                  onClick={() => setAttachmentView(!attachmentView)}
+                >
+                  {driveView ? "会话附件" : "空间网盘"}
+                </button>
+              )}
+              {!archive && !devices && !driveView && (
+                <div className="row">
+                  {home && me.can_project && (
+                    <button className="ghost new-project" onClick={project}>
+                      <FolderPlus />
+                      新建项目
+                    </button>
+                  )}
+                  <button className="primary" onClick={compose}>
+                    <Plus />
+                    {isFiles ? "上传文件" : "新消息"}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
           {error && (
             <div role="alert" className="warning">
               <CloudOff />
@@ -599,11 +601,12 @@ function App() {
             </div>
           )}
           {home && <Statistics me={me} unread={unread} go={go} />}
+          {home && me.owner && (
+            <Fleet me={me} overview={() => go({ section: "devices" })} />
+          )}
           <Drive me={me} visible={driveView} initial={loc.space} />
           {driveView ? null : devices ? (
-            <section className="devices">
-              <DeviceList me={me} revoke={revoke} saved={reload} />
-            </section>
+            <Fleet me={me} revoke={revoke} saved={reload} />
           ) : (
             <div className={home ? "layout" : "layout wide"}>
               <section
@@ -800,7 +803,7 @@ function App() {
                         <ChevronRight />
                       </button>
                     </div>
-                    <DeviceList me={me} compact />
+                    <RecentDevices me={me} />
                   </div>
                   {me.storage && (
                     <button

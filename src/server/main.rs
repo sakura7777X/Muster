@@ -117,6 +117,11 @@ enum Command {
         /// Only behind a trusted loopback reverse proxy that sets X-Forwarded-For.
         #[arg(long)]
         proxy_client_ip: bool,
+        /// Optional owner-only server name and approximate map location.
+        #[arg(long, env = "MUSTER_HOST_LABEL", default_value = "")]
+        host_label: String,
+        #[arg(long, env = "MUSTER_HOST_CITY", default_value = "")]
+        host_city: String,
     },
 }
 
@@ -154,6 +159,8 @@ struct App {
     events: tokio::sync::broadcast::Sender<live::Change>,
     sockets: Arc<Semaphore>,
     probes: Arc<Mutex<live::Probes>>,
+    host_label: String,
+    host_city: String,
 }
 
 async fn protect(State(app): State<App>, req: Request, next: Next) -> Response {
@@ -201,6 +208,8 @@ async fn main() -> Result<()> {
         web,
         storage_mib,
         proxy_client_ip,
+        host_label,
+        host_city,
     } = command
     else {
         return admin::execute(&data, command);
@@ -242,7 +251,10 @@ async fn main() -> Result<()> {
         events: tokio::sync::broadcast::channel(128).0,
         sockets: Arc::new(Semaphore::new(128)),
         probes: Default::default(),
+        host_label,
+        host_city,
     };
+    tokio::spawn(live::sample_host(app.clone()));
     tokio::spawn(drive::janitor(app.clone()));
     let api = Router::new()
         .route("/health", get(async || Json(json!({"version":VERSION}))))
@@ -260,6 +272,7 @@ async fn main() -> Result<()> {
         .route("/me", get(feed::overview))
         .route("/ws", get(live::socket))
         .route("/probe", post(live::report))
+        .route("/fleet", get(live::fleet))
         .route("/devices/{id}/metrics", get(live::metrics))
         .route(
             "/metrics/grants",

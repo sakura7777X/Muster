@@ -10,6 +10,7 @@ use url::Url;
 mod enrollment;
 pub mod policy;
 pub mod release;
+pub mod telemetry;
 pub use enrollment::enroll_device;
 
 pub const MAX_FILE: u64 = 100 * 1024 * 1024;

@@ -1,0 +1,618 @@
+import { lazy, Suspense, useEffect, useState } from "react";
+import {
+  Activity,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpRight,
+  ChevronRight,
+  Cpu,
+  Database,
+  Globe2,
+  HardDrive,
+  Laptop,
+  LayoutGrid,
+  MapPin,
+  MemoryStick,
+  Pencil,
+  Radio,
+  Search,
+  Server,
+  ShieldCheck,
+  Smartphone,
+} from "lucide-react";
+import { api, bytes, describe, when, type Me } from "./api";
+import { ProfileEditor } from "./Dashboard";
+import { Modal } from "./Dialogs";
+import { MetricsPanel } from "./MetricsPanel";
+import { cities } from "./places";
+import "./fleet.css";
+
+const Atlas = lazy(() => import("./Atlas"));
+type Device = Me["devices"][number];
+export type Sample = {
+  at: number;
+  cpu: number;
+  mem_used: number;
+  mem_total: number;
+  disk_free: number;
+  disk_total: number | null;
+  uptime: number;
+  rx: number | null;
+  tx: number | null;
+};
+type Reading = {
+  id: number;
+  connected: boolean;
+  readable: boolean;
+  last: Sample | null;
+};
+type Snapshot = {
+  at: number;
+  host: { label: string; city: string; sample: Reading } | null;
+  items: Reading[];
+};
+type Node = {
+  id: number;
+  label: string;
+  city: string;
+  online: boolean;
+  state: string;
+  last?: Sample | null;
+  current?: Sample | null;
+  device?: Device;
+  readable?: boolean;
+};
+
+function age(s: number) {
+  if (s < 60) return "不足 1 分钟";
+  if (s < 3600) return `${Math.floor(s / 60)} 分钟`;
+  if (s < 86400)
+    return `${Math.floor(s / 3600)} 小时 ${Math.floor((s % 3600) / 60)} 分`;
+  return `${Math.floor(s / 86400)} 天 ${Math.floor((s % 86400) / 3600)} 小时`;
+}
+const rate = (n: number | null) => (n == null ? "—" : `${bytes(n)}/s`);
+const pct = (n: number, t: number) =>
+  t > 0 ? Math.max(0, Math.min(100, Math.round((100 * n) / t))) : null;
+const place = (key: string) =>
+  Object.hasOwn(cities, key) ? cities[key][0] : "";
+
+function Load({ sample: s }: { sample: Sample }) {
+  const mem = pct(s.mem_used, s.mem_total),
+    disk = s.disk_total ? pct(s.disk_total - s.disk_free, s.disk_total) : null;
+  return (
+    <div className="node-load">
+      {[
+        {
+          label: "CPU",
+          icon: Cpu,
+          value: Math.round(s.cpu),
+          text: `${s.cpu.toFixed(1)}%`,
+        },
+        {
+          label: "内存",
+          icon: MemoryStick,
+          value: mem,
+          text: `${bytes(s.mem_used)} / ${bytes(s.mem_total)}`,
+        },
+        {
+          label: "磁盘",
+          icon: HardDrive,
+          value: disk,
+          text: `剩余 ${bytes(s.disk_free)}`,
+        },
+      ].map(({ label, icon: Icon, value, text }) => (
+        <div className="load-item" key={label}>
+          <span>
+            <Icon />
+            {label}
+          </span>
+          <progress
+            max={100}
+            value={value ?? 0}
+            aria-label={label}
+            hidden={value === null}
+          />
+          <b>{text}</b>
+        </div>
+      ))}
+      <div className="node-net">
+        <span title="整台机器的下行速率">
+          <ArrowDown />
+          {rate(s.rx)}
+        </span>
+        <span title="整台机器的上行速率">
+          <ArrowUp />
+          {rate(s.tx)}
+        </span>
+        <span>开机 {age(s.uptime)}</span>
+      </div>
+    </div>
+  );
+}
+
+function useSnapshot() {
+  const [data, setData] = useState<Snapshot>();
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active: AbortController | undefined;
+    const load = async () => {
+      if (document.hidden || active) return;
+      const ac = new AbortController();
+      active = ac;
+      const timeout = setTimeout(() => ac.abort("timeout"), 12000);
+      try {
+        const value = await api<Snapshot>(
+          "fleet",
+          undefined,
+          undefined,
+          ac.signal,
+        );
+        if (!ac.signal.aborted) {
+          setData(value);
+          setError("");
+        }
+      } catch (err) {
+        if (!ac.signal.aborted || ac.signal.reason === "timeout") {
+          setData(undefined);
+          setError(describe(err));
+        }
+      } finally {
+        clearTimeout(timeout);
+        active = undefined;
+      }
+    };
+    load();
+    const timer = setInterval(load, 10000);
+    document.addEventListener("visibilitychange", load);
+    window.addEventListener("muster-change", load);
+    return () => {
+      clearInterval(timer);
+      active?.abort();
+      document.removeEventListener("visibilitychange", load);
+      window.removeEventListener("muster-change", load);
+    };
+  }, []);
+  return { data, error };
+}
+
+function machine(
+  d: Device | undefined,
+  read: Reading | undefined,
+  info: Snapshot | undefined,
+  here: boolean,
+): Node {
+  const last = read?.last;
+  const current = last && info && info.at - last.at < 45 ? last : null;
+  const online = !!info && (!d || here || !!read?.connected || !!current);
+  const state = !info
+    ? "待确认"
+    : !d
+      ? "运行中"
+      : online
+        ? current
+          ? "采样中"
+          : "已连接"
+        : last
+          ? "采样中断"
+          : d.kind === "web"
+            ? "未连接"
+            : "按需连接";
+  return {
+    device: d,
+    id: d?.id ?? 0,
+    label: d?.label || info?.host?.label || location.hostname,
+    city: d?.city ?? info?.host?.city ?? "",
+    readable: read?.readable,
+    online,
+    state,
+    last,
+    current,
+  };
+}
+
+function NodeCard({
+  node: n,
+  me,
+  edit,
+  open,
+  revoke,
+}: {
+  node: Node;
+  me: Me;
+  edit?: (device: Device) => void;
+  open: () => void;
+  revoke?: (id: number) => void;
+}) {
+  const d = n.device;
+  const Icon =
+    !d || d.icon === "server"
+      ? Server
+      : d.icon === "phone" || /iPhone|Android/.test(d.enrolled_label)
+        ? Smartphone
+        : d.kind === "web" || d.icon === "globe"
+          ? Globe2
+          : Laptop;
+  const here = d?.id === me.device;
+  return (
+    <article className={`node-card ${d ? "satin" : "central-node"}`}>
+      <header>
+        <div className="node-mark">
+          <Icon />
+        </div>
+        <div className="node-id">
+          <h3 title={n.label}>{n.label}</h3>
+          <small>
+            {d
+              ? `${d.member} · ${d.kind === "web" ? "浏览器" : here && me.desktop ? "桌面" : "客户端"}`
+              : "中心服务器"}
+            {here ? " · 本机" : ""}
+            {place(n.city) && ` · ${place(n.city)}`}
+          </small>
+        </div>
+        <span
+          className={`node-state ${n.online ? "on" : n.last ? "late" : ""}`}
+        >
+          <i />
+          {n.state}
+        </span>
+      </header>
+      {d?.note && <p className="node-note">{d.note}</p>}
+      {n.current ? (
+        <Load sample={n.current} />
+      ) : (
+        <div className="node-empty">
+          {!d
+            ? "等待服务器首个样本"
+            : n.last
+              ? `上次采样 ${when(n.last.at)} · 已过期`
+              : d.kind === "web"
+                ? "浏览器只报告连接，不读取系统资源"
+                : !n.readable
+                  ? "未获资源查看权限"
+                  : here && me.desktop
+                    ? "从系统托盘开启「允许本机上报资源」"
+                    : `最近使用 ${when(d.seen)} · 暂无资源上报`}
+        </div>
+      )}
+      <footer>
+        <small>v{d?.version ?? me.version}</small>
+        {d && edit && (
+          <button onClick={() => edit(d)} aria-label={`编辑设备 ${n.label}`}>
+            <Pencil />
+            编辑
+          </button>
+        )}
+        {d &&
+          me.desktop &&
+          d.kind === "web" &&
+          d.member === me.name &&
+          revoke && <button onClick={() => revoke(d.id)}>解除绑定</button>}
+        {d?.kind !== "web" && (
+          <button onClick={open} aria-label={`查看 ${n.label} 详情`}>
+            {n.current ? "资源趋势" : "详情"}
+            <ChevronRight />
+          </button>
+        )}
+      </footer>
+    </article>
+  );
+}
+
+export function Fleet({
+  me,
+  overview,
+  revoke,
+  saved,
+}: {
+  me: Me;
+  overview?: () => void;
+  revoke?: (id: number) => void;
+  saved?: () => void;
+}) {
+  const { data, error } = useSnapshot();
+  const [q, search] = useState("");
+  const [city, pick] = useState("");
+  const [map, setMap] = useState(
+    () => localStorage.getItem("muster.fleet") !== "grid",
+  );
+  const [editing, edit] = useState<Device>();
+  const [detail, show] = useState<number>();
+  const [grants, manage] = useState(false);
+  const rows = me.devices.map((d) =>
+    machine(
+      d,
+      data?.items.find((r) => r.id === d.id),
+      data,
+      d.id === me.device,
+    ),
+  );
+  const host = me.owner
+    ? machine(undefined, data?.host?.sample, data, false)
+    : undefined;
+  const nodes = host ? [host, ...rows] : rows;
+  const selected = nodes.find((n) => n.id === detail);
+  const visible = nodes.filter(
+    (n) =>
+      (!city || city === n.city) &&
+      [
+        n.label,
+        n.device?.enrolled_label,
+        n.device?.note,
+        place(n.city),
+        n.device?.member,
+      ]
+        .join(" ")
+        .toLowerCase()
+        .includes(q.trim().toLowerCase()),
+  );
+  const connected = nodes.filter((n) => n.online).length;
+  const regions = [...new Set(nodes.map((n) => n.city).filter(place))];
+  const metrics = nodes.filter((n) => n.current);
+  function view(v: boolean) {
+    setMap(v);
+    pick("");
+    localStorage.setItem("muster.fleet", v ? "map" : "grid");
+  }
+  const board = !!overview || (map && me.owner);
+  return (
+    <section
+      className={`fleet ${overview ? "fleet-preview" : ""}`}
+      aria-label="设备看板"
+    >
+      {!overview && (
+        <div className="fleet-title between">
+          <div>
+            <h1>设备看板</h1>
+            <p>
+              {data
+                ? `${connected} / ${nodes.length} 在线　·　${metrics.length} 台有实时资源`
+                : "正在确认连接"}
+            </p>
+          </div>
+          <div className="row">
+            {me.owner && (
+              <div className="fleet-tabs">
+                <button aria-pressed={map} onClick={() => view(true)}>
+                  <Globe2 />
+                  地图
+                </button>
+                <button aria-pressed={!map} onClick={() => view(false)}>
+                  <LayoutGrid />
+                  卡片
+                </button>
+              </div>
+            )}
+            <button className="ghost" onClick={() => manage(true)}>
+              <ShieldCheck />
+              授权
+            </button>
+          </div>
+        </div>
+      )}
+      {error && (
+        <p role="alert" className="warning">
+          无法更新看板 · {error}
+        </p>
+      )}
+      {board && host && (
+        <div className="atlas-panel satin">
+          <div className="geo-panel">
+            <div className="geo-head">
+              <span>
+                <Radio />
+                {overview ? "设备看板" : "节点分布"}
+              </span>
+              {overview ? (
+                <button onClick={overview}>
+                  查看全部 <ArrowUpRight />
+                </button>
+              ) : (
+                <small>{regions.length} 个城市</small>
+              )}
+            </div>
+            <Suspense fallback={<div className="atlas" />}>
+              <Atlas
+                nodes={nodes}
+                selected={city}
+                pick={overview ? overview : pick}
+              />
+            </Suspense>
+            <div className="geo-key">
+              <span>
+                <i />
+                {data ? `${connected} 台在线` : "连接中"}
+              </span>
+              <span>
+                {nodes.length - nodes.filter((n) => place(n.city)).length}{" "}
+                台未标注
+              </span>
+              {!!city && (
+                <button onClick={() => pick("")}>
+                  {place(city)} · 清除筛选
+                </button>
+              )}
+            </div>
+          </div>
+          <NodeCard node={host} me={me} open={() => show(0)} />
+        </div>
+      )}
+      {!overview && (
+        <>
+          <div className="fleet-tools between">
+            <h2>
+              <Database />
+              {board ? "已登记设备" : "全部节点"}{" "}
+              <small>{visible.filter((n) => !board || n.device).length}</small>
+            </h2>
+            <div className="device-filter control">
+              <Search />
+              <input
+                type="search"
+                value={q}
+                placeholder="搜索设备、成员或城市"
+                onChange={(e) => search(e.target.value)}
+              />
+            </div>
+          </div>
+          <div className="fleet-cards">
+            {visible
+              .filter((n) => !board || n.device)
+              .map((n) => (
+                <NodeCard
+                  key={n.id}
+                  me={me}
+                  node={n}
+                  edit={me.owner ? edit : undefined}
+                  open={() => show(n.id)}
+                  revoke={revoke}
+                />
+              ))}
+          </div>
+          {!visible.some((n) => !board || n.device) && (
+            <p className="node-empty">没有匹配的设备</p>
+          )}
+          {me.owner && (
+            <p className="fleet-help">
+              <MapPin />
+              在设备「编辑」中标注城市，仅主人可见。未采样的机器不计入实时资源。
+            </p>
+          )}
+        </>
+      )}
+      {editing && (
+        <ProfileEditor
+          device={editing}
+          close={() => edit(undefined)}
+          saved={() => {
+            edit(undefined);
+            saved?.();
+          }}
+        />
+      )}
+      {grants && (
+        <Modal heading="资源授权" close={() => manage(false)} busy={false}>
+          <MetricsPanel me={me} />
+        </Modal>
+      )}
+      {selected && (
+        <Modal
+          heading={selected.label}
+          busy={false}
+          close={() => show(undefined)}
+        >
+          {selected.current && <Load sample={selected.current} />}
+          {selected.readable ? (
+            <History id={selected.id} />
+          ) : (
+            <p className="node-empty">需要对方授权后才能查看资源。</p>
+          )}
+          {selected.device && (
+            <p className="node-note">
+              最近使用 {when(selected.device.seen)} ·{" "}
+              {selected.device.enrolled_label}
+            </p>
+          )}
+          {selected.device && !selected.readable && (
+            <button
+              className="ghost"
+              onClick={() => {
+                show(undefined);
+                manage(true);
+              }}
+            >
+              资源授权
+            </button>
+          )}
+        </Modal>
+      )}
+    </section>
+  );
+}
+
+function History({ id }: { id: number }) {
+  const [history, set] = useState<Sample[]>([]);
+  const [error, fail] = useState("");
+  useEffect(() => {
+    const ac = new AbortController();
+    const load = () =>
+      api<{ history: Sample[] }>(
+        `devices/${id}/metrics`,
+        undefined,
+        undefined,
+        ac.signal,
+      )
+        .then((v) => {
+          if (!ac.signal.aborted) {
+            set(v.history);
+            fail("");
+          }
+        })
+        .catch((e) => {
+          if (!ac.signal.aborted) {
+            set([]);
+            fail(describe(e));
+          }
+        });
+    load();
+    const timer = setInterval(load, 15000);
+    return () => {
+      ac.abort();
+      clearInterval(timer);
+    };
+  }, [id]);
+  if (!history.length)
+    return (
+      <p className="node-empty">
+        {error || "过去 24 小时还没有资源样本。需在设备本地开启上报。"}
+      </p>
+    );
+  const end = history.at(-1)!.at,
+    start = history[0].at;
+  const x = (s: Sample) =>
+    5 + (390 * (s.at - start)) / Math.max(60, end - start);
+  const y = (n: number) => 93 - 0.86 * n;
+  return (
+    <div className="node-history">
+      <h3>
+        <Activity />
+        最近 24 小时 · {history.length} 个样本
+      </h3>
+      <svg viewBox="0 0 400 104" role="img" aria-label="CPU 和内存使用率趋势">
+        {[0, 25, 50, 75, 100].map((n) => (
+          <path key={n} d={`M5 ${y(n)}h390`} stroke="var(--line-strong)" />
+        ))}
+        {["var(--accent)", "var(--cool)"].map((stroke, i) => {
+          const value = (s: Sample) =>
+            i ? (100 * s.mem_used) / Math.max(1, s.mem_total) : s.cpu;
+          return (
+            <g key={stroke}>
+              <path
+                d={history
+                  .map(
+                    (s, j) =>
+                      `${!j || s.at - history[j - 1].at > 125 ? "M" : "L"}${x(s)} ${y(value(s))}`,
+                  )
+                  .join("")}
+                stroke={stroke}
+                strokeWidth="2"
+                fill="none"
+              />
+              <circle
+                cx={x(history.at(-1)!)}
+                cy={y(value(history.at(-1)!))}
+                r="3"
+                fill={stroke}
+              />
+            </g>
+          );
+        })}
+      </svg>
+      <div className="between">
+        <small>{when(start)}</small>
+        <span>CPU</span>
+        <span>内存</span>
+        <small>{when(end)}</small>
+      </div>
+    </div>
+  );
+}

@@ -54,6 +54,7 @@ for (const prefix of ["", "/muster"]) {
       url,
       "--port",
       String(addr.port),
+      "--host-label","Sydney Hub","--host-city","sydney",
     ]);
     const errors: string[] = [];
     page.on("pageerror", (err) => errors.push(err.message));
@@ -220,13 +221,34 @@ for (const prefix of ["", "/muster"]) {
       await page.getByLabel("PIN 码",{exact:true}).fill(pin);
       await button("解锁工作区").click();
       await page.setViewportSize({width:1380,height:860});
-      await button("设备").click();
+      cli("Lin",["policy","on"]);
+      cli("Lin",["daemon","--once"]);
+      await button("看板").click();
+      await expect(page.getByRole("heading",{name:"Sydney Hub"})).toBeVisible();
+      await expect(page.locator(".central-node .load-item")).toHaveCount(3);
       await button("编辑设备 Lin").click();
       await page.getByLabel("显示名称").fill("Lab workstation");
       await page.getByLabel("备注").fill("Isolated lab");
+      await page.getByLabel("地图城市").selectOption("tokyo");
       await button("保存资料").click();
       await expect(page.getByRole("heading",{name:"Lab workstation"})).toBeVisible();
       await expect(page.getByText("Isolated lab")).toBeVisible();
+      await expect(button("东京 1 台")).toBeVisible();
+      await expect(page.locator(".atlas-route")).toHaveCount(1);
+      await page.screenshot({path:info.outputPath("fleet.png")});
+      await button("查看 Sydney Hub 详情").click();
+      await expect(page.getByRole("img",{name:"CPU 和内存使用率趋势"})).toBeVisible();
+      await button("关闭").click();
+      await theme.click();
+      await page.screenshot({path:info.outputPath("fleet-light.png")});
+      await page.setViewportSize({width:360,height:780});
+      expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+      await page.screenshot({path:info.outputPath("fleet-mobile.png")});
+      await button("卡片").click();
+      await expect(page.locator(".atlas-panel")).toHaveCount(0);
+      await button("地图").click();
+      await theme.click();
+      await page.setViewportSize({width:1380,height:860});
       await button("文件库").click();
       const drive=page.getByRole("region",{name:"空间网盘"});
       await drive.getByRole("button",{name:"新目录"}).click();
@@ -289,6 +311,11 @@ for (const prefix of ["", "/muster"]) {
       await expect(page.locator(".spaces")).toContainText("@Lin");
       await expect(page.getByRole("button",{name:"新建项目"})).toHaveCount(0);
       await expect(button("消息查阅")).toHaveCount(0);
+      const scoped=await (await page.request.get(`${url}/api/v1/fleet`)).json();
+      expect(scoped.host).toBeNull();
+      expect(scoped.items.every((v:{last:unknown})=>!v.last)).toBeTruthy();
+      expect((await page.request.get(`${url}/api/v1/devices/0/metrics`)).status()).toBe(404);
+      expect((await (await page.request.get(`${url}/api/v1/me`)).json()).devices.every((v:{city:string})=>!v.city)).toBeTruthy();
       await expect(page.getByText("inline message")).toHaveCount(0);
       const reader=page.waitForEvent("websocket",ws=>ws.url().endsWith("/api/v1/ws"));
       await page.reload();

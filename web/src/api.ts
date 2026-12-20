@@ -23,6 +23,7 @@ export type Me = {
     label: string;
     enrolled_label: string;
     probe_at?: number | null;
+    city?: string;
     note: string;
     icon: string;
     member: string;

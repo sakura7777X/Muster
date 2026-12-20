@@ -1,13 +1,11 @@
 use super::{Api, request};
 use anyhow::{Result, ensure};
-use muster::policy::LocalPolicy;
+use muster::{policy::LocalPolicy, telemetry::Sampler};
 use reqwest::Client;
-use serde_json::json;
 use std::{path::Path, time::Duration};
-use sysinfo::System;
 
 pub async fn run(home: &Path, http: Client, once: bool) -> Result<()> {
-    let mut sys = System::new()?;
+    let mut sampler = None;
     let mut api = None;
     let mut backoff = 5u64;
     loop {
@@ -17,17 +15,34 @@ pub async fn run(home: &Path, http: Client, once: bool) -> Result<()> {
                 "Resource sharing is off; enable locally with `muster policy on`"
             );
             api = None;
+            sampler = None;
             tokio::time::sleep(Duration::from_secs(3)).await;
             continue;
         }
-        let send=async{
-            if api.is_none(){api=Some(Api::connect(http.clone(),&home.join("identity.json"),None).await?);sys.refresh_cpu_usage();tokio::time::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL).await;}
-            sys.refresh_cpu_usage();sys.refresh_memory();
-            let metrics=json!({"cpu":sys.global_cpu_usage().clamp(0.,100.),"mem_used":sys.used_memory(),"mem_total":sys.total_memory(),"disk_free":fs2::available_space(home)?,"uptime":System::uptime().unwrap_or_default()});
-            ensure!(LocalPolicy::read(home)?.share_metrics,"Resource sharing is off");
-            request(api.as_ref().unwrap().post("probe").timeout(Duration::from_secs(8)).json(&metrics)).await?;
+        let send = async {
+            if api.is_none() {
+                api = Some(Api::connect(http.clone(), &home.join("identity.json"), None).await?);
+            }
+            if sampler.is_none() {
+                sampler = Some(Sampler::new()?);
+                tokio::time::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL).await;
+            }
+            let metrics = sampler.as_mut().unwrap().sample(home)?;
+            ensure!(
+                LocalPolicy::read(home)?.share_metrics,
+                "Resource sharing is off"
+            );
+            request(
+                api.as_ref()
+                    .unwrap()
+                    .post("probe")
+                    .timeout(Duration::from_secs(8))
+                    .json(&metrics),
+            )
+            .await?;
             anyhow::Ok(())
-        }.await;
+        }
+        .await;
         if once {
             return send;
         }

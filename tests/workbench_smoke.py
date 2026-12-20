@@ -63,7 +63,7 @@ def exercise(bindir, web, root, large):
                 assert p.poll() is None, "Server exited"
                 try:
                     with api("health") as r:
-                        assert json.load(r)["version"] == "0.2.0"
+                        assert json.load(r)["version"] == "0.2.1"
                     break
                 except urllib.error.URLError:
                     time.sleep(.05)
@@ -186,7 +186,7 @@ def exercise(bindir, web, root, large):
         run(signer, "keygen", keys)
         bundle = root/"bundle"
         run(signer, "publish", "--key", keys/"release.pk8", "--binary", cli, "--output", bundle,
-            "--sequence", 42, "--version", "0.2.0", "--os", {"win32":"windows","darwin":"macos"}.get(os.sys.platform,"linux"),
+            "--sequence", 42, "--version", "0.2.1", "--os", {"win32":"windows","darwin":"macos"}.get(os.sys.platform,"linux"),
             "--arch", {"amd64":"x86_64","arm64":"aarch64"}.get(platform.machine().lower(),platform.machine().lower()))
         client("worker", "update", "trust", keys/"release.pub")
         sig = bundle/"release.sig"

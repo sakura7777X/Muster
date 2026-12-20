@@ -13,6 +13,7 @@ use axum::{
     http::HeaderMap,
     response::{IntoResponse, Response},
 };
+use muster::telemetry::{Metrics, Sampler};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -28,15 +29,8 @@ pub enum Change {
     Device(i64),
     Drive(i64),
 }
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Metrics {
-    cpu: f32,
-    mem_used: u64,
-    mem_total: u64,
-    disk_free: u64,
-    uptime: u64,
-}
+// SQLite assigns positive device IDs. The service itself is not an enrolled member.
+const HOST: i64 = 0;
 #[derive(Clone, Serialize)]
 pub struct Sample {
     at: u64,
@@ -47,6 +41,21 @@ pub struct Sample {
 pub struct Probe {
     last: Option<Sample>,
     history: VecDeque<Sample>,
+    pong: u64,
+}
+impl Probe {
+    fn record(&mut self, at: u64, value: Metrics) {
+        let s = Sample { at, value };
+        if self.history.back().is_some_and(|v| v.at / 60 == at / 60) {
+            self.history.pop_back();
+        }
+        self.history.push_back(s.clone());
+        while self.history.front().is_some_and(|v| v.at + 86400 <= at) || self.history.len() > 1440
+        {
+            self.history.pop_front();
+        }
+        self.last = Some(s);
+    }
 }
 pub type Probes = HashMap<i64, Probe>;
 fn now() -> u64 {
@@ -61,6 +70,62 @@ pub fn presence(probes: &Probes, id: i64) -> Option<u64> {
 fn visible(db: &Connection, who: &str, id: i64) -> Result<bool> {
     Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM devices d JOIN roster r ON d.member=r.member WHERE r.viewer=? AND d.id=? AND d.active=1)",params![who,id],|r|r.get(0))?)
 }
+
+pub async fn sample_host(app: App) {
+    let mut sampler = match Sampler::new() {
+        Ok(sampler) => sampler,
+        Err(_) => {
+            eprintln!("Host metrics unavailable");
+            return;
+        }
+    };
+    tokio::time::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL).await;
+    loop {
+        let root = app.root.clone();
+        let Ok((next, result)) = tokio::task::spawn_blocking(move || {
+            let result = sampler.sample(&root);
+            (sampler, result)
+        })
+        .await
+        else {
+            return;
+        };
+        sampler = next;
+        let at = now();
+        if let Ok(mut map) = app.probes.lock() {
+            map.retain(|_, p| {
+                p.pong + 45 > at || p.last.as_ref().is_some_and(|s| s.at + 86400 > at)
+            });
+            if let Ok(m) = result {
+                map.entry(HOST).or_default().record(at, m);
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    }
+}
+
+// One roster-scoped snapshot for the entire board. The detailed 24h histories
+// are served separately, only when the user actually opens a machine.
+pub async fn fleet(State(app): State<App>, h: HeaderMap) -> Data {
+    app.db.run(move|db|{
+        let me=super::auth::passive_actor(db,&h)?;
+        let at=now();
+        let map=app.probes.lock().map_err(|_|INTERNAL)?;
+        let snapshot=|id:i64,allowed:bool|{
+            let p=map.get(&id);
+            let last=p.and_then(|p|p.last.as_ref()).filter(|s|allowed && s.at+86400>at);
+            json!({"id":id,"connected":p.is_some_and(|p|p.pong+45>at),
+                "readable":allowed,"last":last})
+        };
+        let items=rows(db,"SELECT d.id, d.member=?1 OR ?2 OR EXISTS(
+            SELECT 1 FROM metric_grants g WHERE g.device=d.id AND g.requester=?1
+            AND g.status='approved' AND g.expires>unixepoch())
+            FROM devices d JOIN roster r ON d.member=r.member WHERE r.viewer=?1 AND d.active=1",
+            params![me.name,me.owner],|r|Ok(snapshot(r.get(0)?,r.get(1)?)))?;
+        let host=me.owner.then(||json!({"label":app.host_label,"city":app.host_city,"sample":snapshot(HOST,true)}));
+        Ok(Json(json!({"at":at,"host":host,"items":items})))
+    }).await
+}
 pub async fn socket(
     State(app): State<App>,
     h: HeaderMap,
@@ -70,7 +135,10 @@ pub async fn socket(
         return Err(AUTH);
     }
     let headers = h.clone();
-    app.db.run(move |db| actor(db, &headers)).await?;
+    let id = app
+        .db
+        .run(move |db| Ok(actor(db, &headers)?.device))
+        .await?;
     let slot = app.sockets.clone().try_acquire_owned().map_err(|_| BUSY)?;
     let rx = app.events.subscribe();
     Ok(upgrade
@@ -78,7 +146,7 @@ pub async fn socket(
         .max_message_size(512)
         .on_upgrade(move |ws| async move {
             let _slot = slot;
-            listen(app, h, rx, ws).await;
+            listen(app, h, rx, ws, id).await;
         })
         .into_response())
 }
@@ -87,13 +155,21 @@ async fn listen(
     h: HeaderMap,
     mut events: broadcast::Receiver<Change>,
     mut ws: WebSocket,
+    id: i64,
 ) {
     let mut tick = tokio::time::interval(Duration::from_secs(20));
     loop {
         let event = tokio::select! {
             _=tick.tick()=>None,
             evt=events.recv()=>match evt{Ok(e)=>Some(e),Err(_)=>break},
-            frame=ws.recv()=>match frame{Some(Ok(Message::Pong(_)|Message::Ping(_)))=>continue,_=>break},
+            frame=ws.recv()=>match frame{
+                Some(Ok(Message::Pong(_)))=>{
+                    if let Ok(mut map)=app.probes.lock(){map.entry(id).or_default().pong=now();}
+                    continue
+                },
+                Some(Ok(Message::Ping(_)))=>continue,
+                _=>break
+            },
         };
         let headers = h.clone();
         let ok = app
@@ -146,28 +222,23 @@ pub async fn report(State(app): State<App>, h: HeaderMap, Json(m): Json<Metrics>
         .await?;
     let at = now();
     let mut map = app.probes.lock().map_err(|_| INTERNAL)?;
-    map.retain(|_, p| p.last.as_ref().is_some_and(|s| s.at + 86400 > at));
     let p = map.entry(device).or_default();
     if p.last.as_ref().is_some_and(|s| s.at + 5 > at) {
         return Err(BUSY);
     }
-    let s = Sample { at, value: m };
-    if p.history.back().is_none_or(|s| s.at / 60 != at / 60) {
-        p.history.push_back(s.clone());
-    }
-    while p.history.front().is_some_and(|s| s.at + 86400 <= at) || p.history.len() > 1440 {
-        p.history.pop_front();
-    }
-    p.last = Some(s);
-    let _ = app.events.send(Change::Device(device));
+    p.record(at, m);
     Ok(Json(json!({"accepted":true})))
 }
 pub async fn metrics(State(app): State<App>, h: HeaderMap, Path(id): Path<i64>) -> Data {
     app.db.clone().run(move|db|{
         let me=actor(db,&h)?;
-        if !visible(db,&me.name,id)?{return Err(MISSING);}
-        let allowed:bool=db.query_row("SELECT d.member=?1 OR ?3 OR EXISTS(SELECT 1 FROM metric_grants WHERE device=?2 AND requester=?1 AND status='approved' AND expires>unixepoch()) FROM devices d WHERE id=?2",params![me.name,id,me.owner],|r|r.get(0))?;
-        if !allowed{return Err(MISSING);}
+        if id==HOST {
+            if !me.owner{return Err(MISSING);}
+        } else {
+            if !visible(db,&me.name,id)?{return Err(MISSING);}
+            let allowed:bool=db.query_row("SELECT d.member=?1 OR ?3 OR EXISTS(SELECT 1 FROM metric_grants WHERE device=?2 AND requester=?1 AND status='approved' AND expires>unixepoch()) FROM devices d WHERE id=?2",params![me.name,id,me.owner],|r|r.get(0))?;
+            if !allowed{return Err(MISSING);}
+        }
         let map=app.probes.lock().map_err(|_|INTERNAL)?;
         let p=map.get(&id).filter(|p|p.last.as_ref().is_some_and(|s|s.at+86400>now()));
         Ok(Json(json!({"last":p.and_then(|p|p.last.as_ref()),"history":p.map(|p|p.history.iter().filter(|s|s.at+86400>now()).collect::<Vec<_>>()).unwrap_or_default()})))

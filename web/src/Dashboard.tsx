@@ -1,4 +1,3 @@
-import { MetricsPanel } from "./MetricsPanel";
 import { useState } from "react";
 import {
   ArrowUpRight,
@@ -7,14 +6,13 @@ import {
   Laptop,
   Mail,
   Monitor,
-  Pencil,
   Server,
-  Search,
   Smartphone,
   Users,
 } from "lucide-react";
 import { api, describe, when, type Me } from "./api";
 import { Modal } from "./Dialogs";
+import { cities } from "./places";
 
 export function Statistics({
   me,
@@ -74,116 +72,46 @@ export function Statistics({
   );
 }
 
-export function DeviceList({
-  me,
-  compact = false,
-  revoke,
-  saved,
-}: {
-  me: Me;
-  compact?: boolean;
-  revoke?: (id: number) => void;
-  saved?: () => void;
-}) {
-  const [q, setQ] = useState("");
-  const [editing, setEditing] = useState<Me["devices"][number] | null>(null);
-  const rows = compact
-    ? me.devices.slice(0, 4)
-    : me.devices.filter((d) =>
-        `${d.member} ${d.enrolled_label} ${d.label} ${d.note}`
-          .toLowerCase()
-          .includes(q.toLowerCase().trim()),
-      );
+export function RecentDevices({ me }: { me: Me }) {
   return (
-    <>
-      {!compact && (
-        <div className="device-filter control">
-          <Search />
-          <input
-            type="search"
-            placeholder="搜索设备或成员"
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-          />
-        </div>
-      )}
-      <div className={compact ? "compact-list" : "device-grid"}>
-        {rows.map((d) => {
-          const here = d.id === me.device;
-          const Icon =
-            { server: Server, phone: Smartphone, laptop: Laptop, globe: Globe }[
-              d.icon as "server" | "phone" | "laptop" | "globe"
-            ] ??
-            (/iPhone|Android/.test(d.enrolled_label)
-              ? Smartphone
-              : d.kind === "web"
-                ? Globe
-                : Laptop);
-          const canUnbind =
-            me.desktop && revoke && d.kind === "web" && d.member === me.name;
-          return (
-            <article className={compact ? "device" : "device satin"} key={d.id}>
-              <span className="stamp raised">
-                <Icon />
-              </span>
-              <div>
-                <h3 title={d.label}>{d.label}</h3>
-                <small>
-                  {d.member} ·{" "}
-                  {d.kind === "web"
-                    ? "浏览器"
-                    : here && me.desktop
-                      ? "桌面端"
-                      : "客户端"}
-                </small>
-                {!compact && d.note && <p className="device-note">{d.note}</p>}
-              </div>
-              {here && <span className="tag">当前</span>}
-              {compact ? (
-                !here && <time>{when(d.seen)}</time>
-              ) : (
-                <footer>
-                  <span>
-                    {d.probe_at && d.probe_at + 45 > Date.now() / 1000
-                      ? "● 探针在线"
-                      : `最近使用 ${when(d.seen)}`}
-                  </span>
-                  {me.owner && (
-                    <button
-                      aria-label={`编辑设备 ${d.label}`}
-                      onClick={() => setEditing(d)}
-                    >
-                      <Pencil size={14} /> 编辑
-                    </button>
-                  )}
-                  {canUnbind ? (
-                    <button onClick={() => revoke(d.id)}>解除绑定</button>
-                  ) : (
-                    <small>v{d.version}</small>
-                  )}
-                </footer>
-              )}
-            </article>
-          );
-        })}
-        {!rows.length && <p>没有匹配的设备</p>}
-      </div>
-      {editing && (
-        <ProfileEditor
-          device={editing}
-          close={() => setEditing(null)}
-          saved={() => {
-            setEditing(null);
-            saved?.();
-          }}
-        />
-      )}
-      {!compact && <MetricsPanel me={me} />}
-    </>
+    <div className="compact-list">
+      {me.devices.slice(0, 4).map((d) => {
+        const here = d.id === me.device;
+        const Icon =
+          { server: Server, phone: Smartphone, laptop: Laptop, globe: Globe }[
+            d.icon as "server" | "phone" | "laptop" | "globe"
+          ] ??
+          (/iPhone|Android/.test(d.enrolled_label)
+            ? Smartphone
+            : d.kind === "web"
+              ? Globe
+              : Laptop);
+        return (
+          <article className="device" key={d.id}>
+            <span className="stamp raised">
+              <Icon />
+            </span>
+            <div>
+              <h3 title={d.label}>{d.label}</h3>
+              <small>
+                {d.member} ·{" "}
+                {d.kind === "web"
+                  ? "浏览器"
+                  : here && me.desktop
+                    ? "桌面端"
+                    : "客户端"}
+              </small>
+            </div>
+            {here && <span className="tag">当前</span>}
+            {!here && <time>{when(d.seen)}</time>}
+          </article>
+        );
+      })}
+    </div>
   );
 }
 
-function ProfileEditor({
+export function ProfileEditor({
   device: d,
   close,
   saved,
@@ -234,6 +162,17 @@ function ProfileEditor({
               defaultValue={d.note}
               placeholder="例如：悉尼构建机"
             />
+          </label>
+          <label>
+            地图城市 · 仅主人可见
+            <select name="city" defaultValue={d.city || ""}>
+              <option value="">不标注位置</option>
+              {Object.entries(cities).map(([key, [name]]) => (
+                <option key={key} value={key}>
+                  {name}
+                </option>
+              ))}
+            </select>
           </label>
           <label>
             设备图标
