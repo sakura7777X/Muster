@@ -13,6 +13,9 @@ import tempfile
 import time
 import urllib.request
 
+# The workspace under test reports the version it was built as.
+VERSION = __import__("tomllib").loads(open(__import__("os").path.join(__import__("os").path.dirname(__import__("os").path.abspath(__file__)),"..","Cargo.toml"),encoding="utf-8").read())["package"]["version"]
+
 
 def exercise(action, fixture, binaries, web, lab):
     exe = ".exe" if os.name == "nt" else ""
@@ -40,7 +43,7 @@ def exercise(action, fixture, binaries, web, lab):
         return None if reject else json.loads(value)
 
     def enroll(member, invite):
-        client(member, "enroll", "--server", site, "--label", member, stdin=invite)
+        client(member, "enroll", "--server", site, "--label", member, "--closed", stdin=invite)
 
     if action == "make":
         fixture.mkdir(mode=0o700, exist_ok=False)
@@ -60,7 +63,7 @@ def exercise(action, fixture, binaries, web, lab):
             assert proc.poll() is None, "Fixture server exited"
             try:
                 with http.open(site+"/api/v1/health", timeout=2) as response:
-                    assert json.load(response)["version"] == "0.3.0"
+                    assert json.load(response)["version"] == VERSION
                 break
             except OSError:
                 time.sleep(.05)

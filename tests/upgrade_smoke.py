@@ -14,6 +14,9 @@ import time
 import urllib.error
 import urllib.request
 
+# The workspace under test reports the version it was built as.
+VERSION = __import__("tomllib").loads(open(__import__("os").path.join(__import__("os").path.dirname(__import__("os").path.abspath(__file__)),"..","Cargo.toml"),encoding="utf-8").read())["package"]["version"]
+
 
 def exercise(old, new, web, lab):
     binary = old
@@ -42,7 +45,7 @@ def exercise(old, new, web, lab):
         return None if reject else json.loads(out)
 
     def enroll(home, invite):
-        cli(home, "enroll", "--server", url, "--label", home, stdin=invite)
+        cli(home, "enroll", "--server", url, "--label", home, "--closed", stdin=invite)
 
     def api(route, payload=None, cookie=None, expected=200):
         headers = {"Origin": origin, "Content-Type": "application/json"}
@@ -97,7 +100,7 @@ def exercise(old, new, web, lab):
         attempt = subprocess.run([new / "muster-server", "--data", data, "members"], capture_output=True)
         assert attempt.returncode and b"Server already running" in attempt.stderr
     binary = new
-    with serving("0.3.0"):
+    with serving(VERSION):
         api("me", cookie=cookie, expected=423)
         api("web/unlock", {"pin": pin}, cookie)
         assert api("me", cookie=cookie)[0]["name"] == "Owner"
@@ -114,7 +117,7 @@ def exercise(old, new, web, lab):
         admin("backup", lab / "new-snapshot")
     data = lab / "restored"
     admin("restore", lab / "new-snapshot")
-    with serving("0.3.0"):
+    with serving(VERSION):
         cli("worker", "check", reject=True)
         enroll("fresh", admin("invite", "Worker"))
         assert cli("fresh", "show", str(msg["id"]))["task"]["review"]

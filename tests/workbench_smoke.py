@@ -16,6 +16,9 @@ import time
 import urllib.error
 import urllib.request
 
+# The workspace under test reports the version it was built as.
+VERSION = __import__("tomllib").loads(open(__import__("os").path.join(__import__("os").path.dirname(__import__("os").path.abspath(__file__)),"..","Cargo.toml"),encoding="utf-8").read())["package"]["version"]
+
 
 def exercise(bindir, web, root, large):
     suffix = ".exe" if os.name == "nt" else ""
@@ -63,7 +66,7 @@ def exercise(bindir, web, root, large):
                 assert p.poll() is None, "Server exited"
                 try:
                     with api("health") as r:
-                        assert json.load(r)["version"] == "0.3.0"
+                        assert json.load(r)["version"] == VERSION
                     break
                 except urllib.error.URLError:
                     time.sleep(.05)
@@ -75,7 +78,7 @@ def exercise(bindir, web, root, large):
             p.wait(timeout=10)
 
     def enroll(home, code):
-        client(home, "enroll", "--server", url, "--label", home, stdin=code)
+        client(home, "enroll", "--server", url, "--label", home, "--closed", stdin=code)
 
     def mcp(home, name, args):
         frames = [{"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
