@@ -96,7 +96,9 @@ enum Command {
     Metrics {
         device: i64,
     },
-    /// Run a command on another machine and stream its output.
+    /// Run a command on another machine and stream its output. As with ssh, the words
+    /// after `--` are joined with spaces and run by the remote shell: quote the whole
+    /// command to keep its own quoting.
     Exec {
         /// Device id, device name, or a member with one connected computer.
         target: String,

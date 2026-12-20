@@ -35,7 +35,7 @@ export type Reading = {
 };
 type Local = {
   device: number;
-  policy: Policy & { members: string[]; folder: string | null };
+  policy: Policy & { members: number; folder: string | null };
   service: boolean;
   trusted: boolean;
 };
@@ -399,7 +399,7 @@ export function Access({ me, preset }: { me: Me; preset?: number }) {
     setError("");
     if (g.device !== here) return decide(g.id, "approve");
     setBusy(g.id);
-    send({ local: "approve", grant: g });
+    send({ local: "approve", id: g.id });
   };
   const revoke = (g: Grant) => {
     if (g.device === here) send({ local: "forget", id: g.id });
@@ -474,7 +474,7 @@ export function Access({ me, preset }: { me: Me; preset?: number }) {
               <Switch
                 icon={FolderSync}
                 label="允许成员读写本机共享夹"
-                hint={`仅限 ${local.policy.folder ?? "共享文件夹"}${local.policy.members.length ? `，且仅 ${local.policy.members.join("、")}` : ""}。其他位置不会被访问。`}
+                hint={`仅限共享文件夹「${local.policy.folder ?? "Muster"}」${local.policy.members ? `，且只对 ${local.policy.members} 位指定成员开放` : ""}。其他位置不会被访问。`}
                 on={local.policy.files}
                 set={(value) => send({ local: "set", key: "files", value })}
               />

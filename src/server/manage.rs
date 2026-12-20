@@ -140,7 +140,15 @@ pub async fn act(
                 "invite" if !me.browser => {
                     let name = q.member.as_deref().unwrap_or(&me.name);
                     let (role, manager) = member(db, &me, name)?;
-                    if !manages(&me, name, &role, manager.as_deref()) {
+                    // A new computer inherits the member's whole history, so the chief may
+                    // only re-invite relays: it must not be able to enrol as another agent.
+                    let allowed = me.owner
+                        || name == me.name
+                        || (me.role == "chief" && role == "dropzone")
+                        || (me.role == "agent"
+                            && role == "restricted"
+                            && manager.as_deref() == Some(&me.name));
+                    if !allowed {
                         return Err(MISSING);
                     }
                     let code = admin::invitation(db, name, &me.name).map_err(local)?;

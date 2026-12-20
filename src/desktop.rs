@@ -157,8 +157,8 @@ mod desktop {
         let policy = LocalPolicy::read(home).unwrap_or_default();
         json!({"device":device,"version":muster::VERSION,"platform":muster::platform(),
             "policy":{"metrics":policy.share_metrics,"files":policy.files,"remote":policy.remote,
-                "members":policy.files_members,"folder":policy.shared()},
-            "approvals":Approvals::read(home).unwrap_or_default(),
+                "members":policy.files_members.len(),
+                "folder":policy.shared().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))},
             "service":service_running(home),
             "trusted":home.join("releases").join("release.pub").exists()})
     }
@@ -188,8 +188,35 @@ mod desktop {
 
     /// Ask, sign with this machine's key, and remember the approval locally. The
     /// background service honours this local record, never the server's word.
-    fn approve(home: &Path, site: &str, g: &Value) -> Result<Value> {
+    fn approve(home: &Path, site: &str, grant: i64) -> Result<Value> {
         let id = Identity::read(home)?;
+        // The page only names a request. What is shown and signed is read here, with this
+        // computer's own session, so a tampered page cannot swap the requester or the terms.
+        let list: Value = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(async {
+                let http = Client::builder()
+                    .redirect(Policy::none())
+                    .timeout(Duration::from_secs(15))
+                    .build()?;
+                let token = cli_token(&http, site, &id).await?;
+                anyhow::Ok(
+                    http.get(format!("{site}/api/v1/access"))
+                        .bearer_auth(token)
+                        .send()
+                        .await?
+                        .error_for_status()?
+                        .json()
+                        .await?,
+                )
+            })
+            .context("无法向工作区核对这项申请")?;
+        let g = list["grants"]
+            .as_array()
+            .and_then(|a| a.iter().find(|g| g["id"] == grant))
+            .filter(|g| g["status"] == "pending" && g["incoming"] == true)
+            .context("这项申请不存在或已经处理")?;
         let field = |k: &str| g[k].as_str().context("申请内容不完整").map(str::to_owned);
         let number = |k: &str| g[k].as_i64().context("申请内容不完整");
         ensure!(number("device")? == id.device, "请在被访问的那台电脑上批准");
@@ -203,9 +230,10 @@ mod desktop {
             _ => policy.remote == Remote::Off,
         };
         let question = format!(
-            "{} 的电脑「{}」申请在 {} 分钟内{}。\n\n事由：{}\n{}\n是否批准？可随时在「访问管理」撤销。",
+            "{} 的电脑「{}」（设备 #{}）申请在 {} 分钟内{}。\n\n事由：{}\n{}\n是否批准？可随时在「访问管理」撤销。",
             field("requester")?,
             g["from_label"].as_str().unwrap_or("未命名"),
+            number("from")?,
             seconds / 60,
             scope_text(&scope),
             g["reason"].as_str().unwrap_or_default(),
@@ -288,6 +316,13 @@ mod desktop {
             [("desktop", "muster-desktop.exe"), ("cli", "muster.exe")];
         let key = muster::release::read_small(&home.join("releases").join("release.pub"), 128)
             .context("这台电脑还没有登记发布公钥，无法验证更新")?;
+        // A validly signed but older release must not be installable again.
+        let mark = home.join("releases").join("desktop.json");
+        let installed: u64 = std::fs::read(&mark)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        ensure!(sequence > installed, "这个版本不比已安装的新");
         let id = Identity::read(home)?;
         let exe = std::env::current_exe()?;
         let dir = exe.parent().context("无法确定程序目录")?;
@@ -375,6 +410,7 @@ mod desktop {
             }
         }
         let _ = std::fs::remove_dir_all(&stage);
+        std::fs::write(mark, sequence.to_string())?;
         Ok(())
     }
     #[cfg(not(windows))]
@@ -738,9 +774,9 @@ mod desktop {
                             let _ = LocalPolicy::cut_off(&home);
                         }
                         Some("approve") => {
-                            let detail = approve(&home, &site, &v["grant"]).unwrap_or_else(
-                                |e| json!({"id":v["grant"]["id"],"error":e.to_string()}),
-                            );
+                            let id = v["id"].as_i64().unwrap_or_default();
+                            let detail = approve(&home, &site, id)
+                                .unwrap_or_else(|e| json!({"id":id,"error":format!("{e:#}")}));
                             emit(&webview, "muster-approved", &detail);
                         }
                         Some("forget") => {

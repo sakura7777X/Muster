@@ -17,7 +17,10 @@ use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio_tungstenite::{
     WebSocketStream,
-    tungstenite::{Message, protocol::Role},
+    tungstenite::{
+        Message,
+        protocol::{Role, WebSocketConfig},
+    },
 };
 use uuid::Uuid;
 
@@ -58,7 +61,11 @@ pub async fn dial(url: &str, token: &str) -> Result<Socket> {
         let error = res.json::<Value>().await.unwrap_or_default();
         bail!("{status}: {}", error["error"]);
     }
-    Ok(WebSocketStream::from_raw_socket(res.upgrade().await?, Role::Client, None).await)
+    // No frame in the protocol comes near this; a server cannot make a client buffer more.
+    let limits = WebSocketConfig::default()
+        .max_message_size(Some(2 << 20))
+        .max_frame_size(Some(2 << 20));
+    Ok(WebSocketStream::from_raw_socket(res.upgrade().await?, Role::Client, Some(limits)).await)
 }
 
 pub fn text(v: Value) -> Message {

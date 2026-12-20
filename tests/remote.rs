@@ -530,5 +530,61 @@ fn hosted_releases_reach_managed_services_but_never_the_owner_unasked() {
     );
     assert_eq!(current("bee"), 1);
     assert!(site.output("main", &["admin", "overview"]).status.success());
+
+    // Administration by role. A new computer inherits a member's history, so the chief
+    // can add members and re-invite relays, but cannot enrol as an existing agent.
+    assert!(
+        site.fails("main", &["admin", "invite", "bob"])
+            .contains("404")
+    );
+    assert!(
+        site.fails("bob", &["admin", "invite", "bee"])
+            .contains("404")
+    );
+    assert!(
+        site.fails("cee", &["admin", "add", "x", "--role", "agent"])
+            .contains("404")
+    );
+    assert!(
+        site.fails("bob", &["admin", "add", "x", "--role", "agent"])
+            .contains("404")
+    );
+    assert!(
+        site.fails("main", &["admin", "add", "x", "--role", "chief"])
+            .contains("404")
+    );
+    let own = site.run("bob", &["admin", "invite"]);
+    success(site.enroll("bob2", own["invite"].as_str().unwrap()));
+    assert_eq!(site.run("bob2", &["status"])["name"], "bob");
+    let child = site.run("bob", &["admin", "add", "kid", "--role", "restricted"]);
+    success(site.enroll("kid", child["invite"].as_str().unwrap()));
+    assert_eq!(
+        site.run("kid", &["status"])["members"],
+        serde_json::json!(["bob", "kid"])
+    );
+    let fresh = site.run("main", &["admin", "add", "neo", "--role", "agent"]);
+    success(site.enroll("neo", fresh["invite"].as_str().unwrap()));
+    // The chief may revoke an agent's computer but not the owner's; an agent only its own.
+    let (owner, neo) = (
+        site.device("owner").to_string(),
+        site.device("neo").to_string(),
+    );
+    assert!(
+        site.fails("main", &["admin", "revoke", &owner])
+            .contains("404")
+    );
+    assert!(
+        site.fails("bob", &["admin", "revoke", &neo])
+            .contains("404")
+    );
+    site.run("main", &["admin", "revoke", &neo]);
+    assert!(site.fails("neo", &["check"]).contains("401"));
+    // An emergency reset closes every session; computers sign in again by themselves.
+    assert!(
+        site.fails("bob", &["admin", "panic", "--confirmed"])
+            .contains("404")
+    );
+    site.run("main", &["admin", "panic", "--confirmed"]);
+    assert_eq!(site.run("bob", &["status"])["name"], "bob");
     site.stop();
 }

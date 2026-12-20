@@ -550,6 +550,14 @@ async fn relay(app: &App, s: &Session, a: WebSocket, b: WebSocket) -> &'static s
 
 /// A read-only look at the busiest processes, for the board. No shell is involved.
 pub async fn processes(State(app): State<App>, h: HeaderMap, Path(id): Path<i64>) -> Data {
+    // Reading wakes the machine and leaves a record, so another site must not be able to
+    // trigger it with the visitor's cookie.
+    if h.get("sec-fetch-site")
+        .is_some_and(|v| v != "same-origin" && v != "none")
+    {
+        return Err(MISSING);
+    }
+    let _slot = app.remotes.clone().try_acquire_owned().map_err(|_| BUSY)?;
     let who = app
         .db
         .run(move |db| {

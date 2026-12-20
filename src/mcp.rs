@@ -149,7 +149,7 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "access_decide",
-            "decision: approve, deny or revoke. Approving signs with this computer's key and only works for requests that target this computer; check with your operator before approving.",
+            "decision: approve, deny or revoke. Approving opens this computer to the requester and is refused unless the operator started this server with MUSTER_MCP_APPROVE=1.",
             &[("id", "integer", true), ("decision", "string", true)],
         ),
         tool(
@@ -324,6 +324,11 @@ async fn call(home: &Path, http: &Client, name: &str, args: &Value) -> Result<Va
         "access_decide" => {
             let id = number(args, "id")?;
             return match text(args, "decision")? {
+                // An agent reads untrusted messages and command output. Opening this machine
+                // is the operator's decision unless they explicitly delegated it.
+                "approve" if std::env::var_os("MUSTER_MCP_APPROVE").is_none() => bail!(
+                    "Approvals are the operator's: run `muster access approve {id}` on this machine, or start the MCP server with MUSTER_MCP_APPROVE=1 to delegate"
+                ),
                 "approve" => remote::approve(&api, id).await,
                 op @ ("deny" | "revoke") => {
                     let mut local = muster::policy::Approvals::read(home)?;
