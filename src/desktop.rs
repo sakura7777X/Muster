@@ -87,6 +87,9 @@ mod desktop {
             .is_ok_and(|f| f.try_lock().is_err())
     }
     fn start_service(home: &Path) {
+        if service_running(home) {
+            return;
+        }
         let log = File::options()
             .create(true)
             .append(true)

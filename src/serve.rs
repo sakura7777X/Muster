@@ -497,10 +497,24 @@ async fn shell(args: Value, ws: Socket) -> Result<()> {
         let _ = done.send(child.wait().map(|s| s.exit_code()).unwrap_or(1));
     });
     let master = pair.master;
+    let (mut answered, mut status) = (false, None);
     loop {
         tokio::select! {
             data = shown.recv() => match data {
-                Some(data) => tx.send(Message::Binary(data.into())).await?,
+                Some(mut data) => {
+                    // The Windows console opens by asking the terminal where its cursor is and
+                    // prints nothing until told. Answer here, once, so the session does not
+                    // depend on what kind of terminal the other side happens to have.
+                    if cfg!(windows)
+                        && !answered
+                        && let Some(at) = data.windows(4).position(|w| w == b"\x1b[6n")
+                    {
+                        answered = true;
+                        data.drain(at..at + 4);
+                        let _ = keys.send(b"\x1b[1;1R".to_vec());
+                    }
+                    tx.send(Message::Binary(data.into())).await?
+                }
                 None => break,
             },
             m = rx.next() => match m {
@@ -520,11 +534,21 @@ async fn shell(args: Value, ws: Socket) -> Result<()> {
                 while let Ok(Some(data)) = tokio::time::timeout(Duration::from_millis(150), shown.recv()).await {
                     tx.send(Message::Binary(data.into())).await?;
                 }
-                tx.send(text(json!({"exit":code.unwrap_or(1)}))).await?;
+                status = Some(code.unwrap_or(1));
                 break;
             }
         }
     }
+    // On Unix the terminal closes as the shell exits, often before its status is collected.
+    let status = match status {
+        Some(code) => code,
+        None => tokio::time::timeout(Duration::from_secs(3), exited)
+            .await
+            .ok()
+            .and_then(|code| code.ok())
+            .unwrap_or(1),
+    };
+    tx.send(text(json!({"exit":status}))).await?;
     hang_up(&mut tx, &mut rx).await;
     Ok(())
 }

@@ -524,6 +524,11 @@ async fn relay(app: &App, s: &Session, a: WebSocket, b: WebSocket) -> &'static s
             _ = limit => "expired",
         }
     };
+    // The machine enforces the deadline itself and usually hangs up a moment before we do.
+    let outcome = match s.until {
+        Some(t) if outcome == "closed" && t <= super::live::now() as i64 + 1 => "expired",
+        _ => outcome,
+    };
     if outcome != "closed" {
         let text = json!({"muster":"closed","reason":outcome}).to_string();
         let _ = atx.send(Message::Text(text.clone().into())).await;
