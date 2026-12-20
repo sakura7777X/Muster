@@ -83,14 +83,19 @@ const errors: Record<string, string> = {
   state_changed: "记录已变化或名称重复，请刷新后核对",
   not_found: "内容不存在或已无权访问",
   busy: "服务繁忙，请稍后重试",
-  login_limited:
-    "此网络的验证已暂时锁定。请稍后重试，或联系管理员解封来源 IP。",
   device_locked: "此浏览器已锁定。请联系管理员解封设备，原绑定仍保留。",
   pin_required: "工作区已锁定，请用 PIN 解锁。",
   storage_full: "存储空间不足，暂时不能上传",
   integrity_mismatch: "文件校验不符，请重新选择",
   key_reused: "本次提交内容已改变，请核对上次结果",
   invalid_origin: "访问地址与服务器配置不符",
+  approval_required: "需要对方批准后才能访问",
+  approve_on_device: "这项批准必须在被访问的那台电脑上完成",
+  choose_computer: "请选择一台已登记的电脑来发起访问",
+  device_offline: "这台设备的后台服务没有连接",
+  sharing_off: "这台设备没有开启资源上报",
+  refused: "设备拒绝了请求",
+  banned: "此网络已被封禁。请联系主人或主 Agent 在「访问管理」中解封。",
 };
 
 export class ApiError extends Error {

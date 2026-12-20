@@ -551,7 +551,7 @@ pub fn backup_guard(root: &FsPath) -> std::io::Result<File> {
         .truncate(false)
         .open(root.join("snapshot.lock"))
 }
-fn collect(db: &Connection, root: &FsPath) -> Result<()> {
+pub(super) fn collect(db: &Connection, root: &FsPath) -> Result<()> {
     let guard = backup_guard(root)?;
     if guard.try_lock().is_err() {
         return Ok(());

@@ -375,11 +375,13 @@ pub async fn visibility(
     Path((id, operation)): Path<(i64, String)>,
 ) -> Data {
     let remove = match operation.as_str() {
-        "remove" => true,
+        "remove" | "purge" => true,
         "restore" => false,
         _ => return Err(MISSING),
     };
-    app.db
+    let purge = operation == "purge";
+    let result = app
+        .db
         .run(move |db| {
             let me = actor(db, &h)?;
             db.query_row(
@@ -388,6 +390,28 @@ pub async fn visibility(
             params![id,me.name], |_|Ok(())
         )?;
             let result = once(db, &me.name, key(&h)?, ("file", &operation, id), || {
+                if purge {
+                    // Frees the bytes for good. Only something already removed can be purged,
+                    // so one click never both hides and destroys.
+                    let object: String = db.query_row(
+                        "SELECT object FROM files WHERE message=? AND removed=1",
+                        [id],
+                        |r| r.get(0),
+                    )?;
+                    db.execute("INSERT OR IGNORE INTO drive_garbage VALUES(?)", [&object])?;
+                    db.execute(
+                        "DELETE FROM drive_nodes WHERE object=?1 OR (path='.chat-uploads/'||?2
+                         AND space=(SELECT space FROM messages WHERE id=?2))",
+                        params![object, id],
+                    )?;
+                    db.execute("DELETE FROM files WHERE message=?", [id])?;
+                    db.execute(
+                        "UPDATE messages SET body='（附件已彻底删除）' WHERE id=? AND body=''",
+                        [id],
+                    )?;
+                    audit(db, &me.name, "purge_file", id)?;
+                    return Ok(json!({"id":id,"purged":true}));
+                }
                 db.execute(
                     "UPDATE files SET removed=? WHERE message=?",
                     params![remove, id],
@@ -397,5 +421,11 @@ pub async fn visibility(
             })?;
             Ok(Json(result))
         })
-        .await
+        .await?;
+    if purge {
+        // Free the bytes now rather than at the janitor's next round.
+        let root = app.root.clone();
+        let _ = app.db.run(move |db| super::drive::collect(db, &root)).await;
+    }
+    Ok(result)
 }

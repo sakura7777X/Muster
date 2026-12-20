@@ -1,8 +1,11 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { ArrowUpRight, ListTodo, Paperclip, X } from "lucide-react";
 import {
+  api,
+  ApiError,
   bytes,
   describe,
+  publish,
   publishBatch,
   title,
   type BatchProgress,
@@ -10,6 +13,22 @@ import {
   type Space,
 } from "./api";
 import { DropFiles } from "./DropFiles";
+import { upload, type Progress } from "./transfer";
+
+// Files above the attachment limit travel through the drive: chunked, resumable,
+// stored once, and referenced from the conversation.
+const FOLDER = "聊天大文件";
+const clean = (name: string) =>
+  [...name]
+    .map((c) =>
+      '/:*?"<>|'.includes(c) || c.charCodeAt(0) < 32 || c.charCodeAt(0) === 92
+        ? "_"
+        : c,
+    )
+    .join("")
+    .replace(/[. ]+$/, "_");
+const drivePath = (name: string) =>
+  `${FOLDER}/${new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "")}-${crypto.randomUUID().slice(0, 4)}-${clean(name)}`;
 
 export function SpaceComposer({
   me,
@@ -33,6 +52,8 @@ export function SpaceComposer({
   const progress = useRef<BatchProgress>({ count: 0 });
   const picker = useRef<HTMLInputElement>(null);
   const key = useRef(crypto.randomUUID());
+  const large = useRef(new Map<File, string>());
+  const [transfer, setTransfer] = useState("");
   const form = useRef<HTMLFormElement>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
   useLayoutEffect(() => {
@@ -51,15 +72,12 @@ export function SpaceComposer({
     (!task || space.members.includes(assign));
   const attach = (more: File[]) => {
     if (started) return;
-    if (
-      files.length + more.length > 32 ||
-      more.some((f) => f.size > me.max_file)
-    ) {
-      setError(
-        `每批最多 32 个附件，每个不超过 ${bytes(me.max_file)}；大文件请使用网盘。`,
-      );
+    if (files.length + more.length > 32) {
+      setError("每批最多 32 个附件。");
       return;
     }
+    for (const f of more)
+      if (f.size > me.max_file) large.current.set(f, drivePath(f.name));
     setFiles([...files, ...more]);
     setError("");
   };
@@ -74,17 +92,62 @@ export function SpaceComposer({
         setStarted(true);
         setError("");
         try {
-          await publishBatch(
-            {
-              space: space.id,
-              text: text.trimEnd(),
-              assign: task ? assign : undefined,
-            },
-            files,
-            key.current,
-            progress.current,
-            setConfirmed,
-          );
+          const meta = {
+            space: space.id,
+            text: text.trimEnd(),
+            assign: task ? assign : undefined,
+          };
+          const big = files.filter((f) => large.current.has(f));
+          const small = files.filter((f) => !large.current.has(f));
+          if (meta.text || small.length)
+            await publishBatch(
+              meta,
+              small,
+              key.current,
+              progress.current,
+              setConfirmed,
+            );
+          const posted = progress.current.count;
+          if (big.length)
+            await api("drive/mkdir", { space: space.id, path: FOLDER }).catch(
+              (e) => {
+                if (!(e instanceof ApiError && e.status === 409)) throw e;
+              },
+            );
+          for (let i = 0; i < big.length; i++) {
+            const file = big[i],
+              path = large.current.get(file)!;
+            let seen: Progress = { status: "" };
+            const node = await upload(
+              file,
+              space.id,
+              path,
+              new AbortController().signal,
+              (change) => {
+                seen = { ...seen, ...change };
+                const part =
+                  seen.status === "校验中"
+                    ? (seen.hashPercent ?? 0)
+                    : Math.floor((100 * (seen.done ?? 0)) / file.size);
+                setTransfer(`${file.name} · ${seen.status} ${part}%`);
+              },
+            );
+            // A retry reuses the same key, so a reference is never posted twice.
+            const result = await publish(
+              {
+                space: space.id,
+                text: `muster:file:${node}\n${path}`,
+                assign: !progress.current.first && task ? assign : null,
+                reply: progress.current.first,
+              },
+              null,
+              `${key.current}:drive:${i}`,
+            );
+            progress.current.first ??= result.id;
+            setConfirmed(posted + i + 1);
+          }
+          setTransfer("");
+          large.current.clear();
           setText("");
           setFiles([]);
           setAssign("");
@@ -155,6 +218,7 @@ export function SpaceComposer({
             >
               <Paperclip />
               {f.name} · {bytes(f.size)}
+              {large.current.has(f) && " · 经网盘续传"}
               <X />
             </button>
           ))}
@@ -217,11 +281,13 @@ export function SpaceComposer({
           )}
         </div>
         <small className="send-hint">
-          {started
-            ? `已确认 ${confirmed}/${Math.max(1, files.length)}`
-            : /Mac|iPhone|iPad/.test(navigator.platform)
-              ? "⌘ Enter"
-              : "Ctrl + Enter"}
+          {transfer
+            ? transfer
+            : started
+              ? `已确认 ${confirmed}/${Math.max(1, files.length)}`
+              : /Mac|iPhone|iPad/.test(navigator.platform)
+                ? "⌘ Enter"
+                : "Ctrl + Enter"}
         </small>
         <button className="primary" disabled={!ready}>
           {busy

@@ -7,7 +7,7 @@ cargo build --release --locked --features desktop --bin muster-desktop --bin mus
 stage=$(mktemp -d)
 app="$stage/Muster.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-printf '{"product":"Muster","version":"0.2.2","git":"%s","arch":"%s"}\n' \
+printf '{"product":"Muster","version":"0.3.0","git":"%s","arch":"%s"}\n' \
     "$(git rev-parse HEAD)" "$(uname -m)" > "$app/Contents/Resources/BUILD.json"
 cp target/release/muster-desktop target/release/muster "$app/Contents/MacOS/"
 cat > "$app/Contents/Info.plist" <<'PLIST'
@@ -18,7 +18,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleName</key><string>Muster</string>
 <key>CFBundleExecutable</key><string>muster-desktop</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.2.2</string>
+<key>CFBundleShortVersionString</key><string>0.3.0</string>
 <key>CFBundleVersion</key><string>4</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

@@ -41,7 +41,7 @@ def main():
         files.update({name:ROOT/"deploy"/name for name in ("Start-Muster.cmd","Muster.ico")})
     else:
         files.update({"deploy/"+name:ROOT/"deploy"/name for name in
-                      ("muster.service","muster-probe.service","Caddyfile","Caddyfile.subpath")})
+                      ("muster.service","muster-daemon.service","Caddyfile","Caddyfile.subpath","Caddyfile.hidden","front/index.html")})
     files.update({name:args.bin/name for name in binaries})
     if "web/dist/index.html" not in files or not all(path.is_file() for path in files.values()):
         p.error("Missing release binary, documentation, or built web assets")

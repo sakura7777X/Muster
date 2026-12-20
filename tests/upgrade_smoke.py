@@ -1,4 +1,4 @@
-"""Exercise a real alpha.4 -> 0.2.2 upgrade without opening an installed workspace."""
+"""Exercise a real alpha.4 -> 0.3.0 upgrade without opening an installed workspace."""
 
 import argparse
 import contextlib
@@ -97,7 +97,7 @@ def exercise(old, new, web, lab):
         attempt = subprocess.run([new / "muster-server", "--data", data, "members"], capture_output=True)
         assert attempt.returncode and b"Server already running" in attempt.stderr
     binary = new
-    with serving("0.2.2"):
+    with serving("0.3.0"):
         api("me", cookie=cookie, expected=423)
         api("web/unlock", {"pin": pin}, cookie)
         assert api("me", cookie=cookie)[0]["name"] == "Owner"
@@ -114,13 +114,13 @@ def exercise(old, new, web, lab):
         admin("backup", lab / "new-snapshot")
     data = lab / "restored"
     admin("restore", lab / "new-snapshot")
-    with serving("0.2.2"):
+    with serving("0.3.0"):
         cli("worker", "check", reject=True)
         enroll("fresh", admin("invite", "Worker"))
         assert cli("fresh", "show", str(msg["id"]))["task"]["review"]
         cli("fresh", "get", str(msg["id"]), "--out", "restored.bin")
         assert hashlib.sha256((lab / "restored.bin").read_bytes()).digest() == expected_digest
-    print("PASS alpha.4 -> 0.2.2: existing device, PIN-only unlock, scoped box, "
+    print("PASS alpha.4 -> 0.3.0: existing device, PIN-only unlock, scoped box, "
           "pending task, 1 MiB attachment before/after restore, revoked old identity")
 
 

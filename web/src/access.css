@@ -1,0 +1,417 @@
+.access {
+  container-type: inline-size;
+  margin-bottom: 22px;
+}
+.access svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.access-title {
+  gap: 12px;
+  margin-bottom: 20px;
+  align-items: flex-start;
+}
+.access-title p {
+  margin-top: 5px;
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.access-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.access-grid > div {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.access-grid.admin {
+  margin-top: 16px;
+}
+.access-card {
+  border-radius: var(--radius-card);
+  padding: 18px 20px 16px;
+  min-width: 0;
+}
+.access-card > header {
+  margin-bottom: 8px;
+  gap: 10px;
+}
+.access-card h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--fg-1);
+}
+.access-card h2 svg {
+  color: var(--accent-text);
+}
+.access-card h2 small {
+  font: 500 11px var(--font-mono);
+  color: var(--fg-3);
+  padding: 1px 7px;
+  border-radius: 99px;
+  background: var(--surface-3);
+}
+.access-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--fg-3);
+  white-space: nowrap;
+}
+.access-state i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--idle);
+}
+.access-state.on {
+  color: var(--ok-ink);
+}
+.access-state.on i {
+  background: var(--ok);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok), transparent 80%);
+}
+.access-switch,
+.access-row,
+.access-request {
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.access-switch,
+.access-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.access-switch > svg {
+  width: 18px;
+  height: 18px;
+  color: var(--fg-3);
+}
+.access-switch > div,
+.access-row > div:first-child {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+.access b {
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--fg-1);
+  overflow-wrap: anywhere;
+}
+.access small {
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--fg-3);
+  overflow-wrap: anywhere;
+}
+.access-row small svg {
+  display: inline;
+  width: 12px;
+  height: 12px;
+  vertical-align: -2px;
+  margin-right: 4px;
+}
+.access-row.pending b {
+  color: var(--fg-2);
+}
+.access-switch button {
+  flex: none;
+  width: 42px;
+  height: 24px;
+  padding: 2px;
+  border-radius: 99px;
+  background: var(--surface-4);
+  box-shadow: inset 0 1px 2px var(--shade-1);
+  transition: background 0.16s;
+}
+.access-switch button i {
+  display: block;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: linear-gradient(var(--raised-hi), var(--raised-lo));
+  box-shadow: var(--shadow-raised);
+  transition: transform 0.16s;
+}
+.access-switch [aria-checked="true"] {
+  background: linear-gradient(var(--metal-hi), var(--metal-lo));
+}
+.access-switch [aria-checked="true"] i {
+  transform: translateX(18px);
+}
+.access-switch button:disabled {
+  opacity: 0.55;
+}
+.access-request {
+  display: grid;
+  gap: 5px;
+}
+.access-request p {
+  font-size: 12.5px;
+  color: var(--fg-2);
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: var(--surface-1);
+  border: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.access-request .row {
+  margin-top: 4px;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.access-hint {
+  flex: 1 1 220px;
+}
+.access code {
+  font: 11.5px var(--font-mono);
+  padding: 1px 6px;
+  margin: 0 3px;
+  border-radius: 6px;
+  color: var(--fg-2);
+  background: var(--surface-3);
+  white-space: nowrap;
+}
+.access-empty,
+.access-foot {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--fg-3);
+}
+.access-empty {
+  padding: 14px 0 6px;
+  border-top: 1px solid var(--line);
+}
+.access-card .access-foot {
+  padding-top: 11px;
+  border-top: 1px solid var(--line);
+}
+.access > .access-foot {
+  margin-top: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.access .danger {
+  color: var(--bad-ink);
+}
+.access .danger.armed {
+  color: #fff;
+  background: var(--bad);
+  border-color: transparent;
+}
+.access-form {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 11px 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.access-form label {
+  display: grid;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--fg-3);
+  min-width: 0;
+}
+.access-form .wide {
+  grid-column: 1 / -1;
+}
+.access-form p {
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--fg-3);
+}
+.access select,
+.access-form input {
+  height: 34px;
+  width: 100%;
+  min-width: 0;
+  padding: 0 10px;
+  font-size: 13px;
+  color: var(--fg-1);
+  border-radius: var(--radius-control);
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+}
+.access-row .row {
+  gap: 8px;
+  flex: none;
+}
+.access-row .row select {
+  width: 118px;
+  height: 32px;
+  font-size: 12px;
+}
+.access-form .primary {
+  justify-self: start;
+}
+.access-log {
+  max-height: 320px;
+  overflow: auto;
+  border-top: 1px solid var(--line);
+}
+.access-log > div {
+  display: grid;
+  grid-template-columns: 82px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: baseline;
+  padding: 8px 0;
+  font-size: 12px;
+  color: var(--fg-2);
+  border-bottom: 1px solid var(--line);
+}
+.access-log > div:last-child {
+  border-bottom: 0;
+}
+.access-log time {
+  font: 11px var(--font-mono);
+  color: var(--fg-4);
+}
+.access-log b {
+  font-size: 12px;
+  margin-right: 7px;
+}
+.access-log code {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+  margin: 3px 0 0;
+}
+.access-log em {
+  font-style: normal;
+  font-size: 11.5px;
+  color: var(--fg-3);
+  white-space: nowrap;
+}
+.access-log .live em {
+  color: var(--ok-ink);
+}
+.process-list {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.process-list th {
+  text-align: left;
+  font-weight: 500;
+  color: var(--fg-3);
+  padding: 6px 8px 6px 0;
+  border-bottom: 1px solid var(--line-strong);
+}
+.process-list td {
+  padding: 5px 8px 5px 0;
+  color: var(--fg-2);
+  border-bottom: 1px solid var(--line);
+}
+.process-list td:first-child {
+  color: var(--fg-1);
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.process-list .num {
+  text-align: right;
+  padding-right: 0;
+}
+.process-scroll {
+  max-height: 46vh;
+  overflow: auto;
+}
+.node-tabs {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 14px;
+  padding: 3px;
+  border-radius: 12px;
+  background: var(--surface-1);
+  border: 1px solid var(--line);
+}
+.node-tabs button {
+  flex: 1;
+  height: 30px;
+  font-size: 12px;
+  color: var(--fg-3);
+  border-radius: 9px;
+}
+.node-tabs [aria-selected="true"] {
+  color: var(--accent-text);
+  background: linear-gradient(var(--raised-hi), var(--raised-lo));
+  box-shadow: var(--shadow-raised);
+}
+.node-access {
+  display: grid;
+  gap: 10px;
+  font-size: 12.5px;
+  color: var(--fg-2);
+}
+.node-access dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 7px 16px;
+}
+.node-access dt {
+  color: var(--fg-3);
+}
+.node-access code {
+  font: 11.5px var(--font-mono);
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--surface-3);
+  overflow-wrap: anywhere;
+}
+.update-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  font-size: 13px;
+  color: var(--fg-1);
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--accent), transparent 60%);
+  background: var(--accent-soft);
+}
+.update-banner span {
+  flex: 1;
+}
+.update-banner small {
+  color: var(--fg-3);
+  margin-left: 8px;
+}
+@container (max-width: 860px) {
+  .access-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@container (max-width: 480px) {
+  .access-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .access-log > div {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .access-log time {
+    grid-column: 1 / -1;
+  }
+  .access-title {
+    flex-direction: column;
+  }
+}

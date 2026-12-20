@@ -20,10 +20,10 @@ import {
   ShieldCheck,
   Smartphone,
 } from "lucide-react";
+import { remoteText, type Reading as Access } from "./Access";
 import { api, bytes, describe, when, type Me } from "./api";
 import { ProfileEditor } from "./Dashboard";
 import { Modal } from "./Dialogs";
-import { MetricsPanel } from "./MetricsPanel";
 import { cities } from "./places";
 import "./fleet.css";
 
@@ -40,7 +40,7 @@ export type Sample = {
   rx: number | null;
   tx: number | null;
 };
-type Reading = {
+type Reading = Partial<Access> & {
   id: number;
   connected: boolean;
   readable: boolean;
@@ -61,6 +61,7 @@ type Node = {
   current?: Sample | null;
   device?: Device;
   readable?: boolean;
+  access?: Reading;
 };
 
 function age(s: number) {
@@ -203,6 +204,7 @@ function machine(
     label: d?.label || info?.host?.label || location.hostname,
     city: d?.city ?? info?.host?.city ?? "",
     readable: read?.readable,
+    access: read,
     online,
     state,
     last,
@@ -270,7 +272,7 @@ function NodeCard({
                 : !n.readable
                   ? "未获资源查看权限"
                   : here && me.desktop
-                    ? "从系统托盘开启「允许本机上报资源」"
+                    ? "在「访问管理」或系统托盘开启「允许上报设备资源」"
                     : `最近使用 ${when(d.seen)} · 暂无资源上报`}
         </div>
       )}
@@ -303,11 +305,13 @@ export function Fleet({
   overview,
   revoke,
   saved,
+  request,
 }: {
   me: Me;
   overview?: () => void;
   revoke?: (id: number) => void;
   saved?: () => void;
+  request?: (device?: number) => void;
 }) {
   const { data, error } = useSnapshot();
   const [q, search] = useState("");
@@ -317,7 +321,6 @@ export function Fleet({
   );
   const [editing, edit] = useState<Device>();
   const [detail, show] = useState<number>();
-  const [grants, manage] = useState(false);
   const rows = me.devices.map((d) =>
     machine(
       d,
@@ -382,9 +385,9 @@ export function Fleet({
                 </button>
               </div>
             )}
-            <button className="ghost" onClick={() => manage(true)}>
+            <button className="ghost" onClick={() => request?.()}>
               <ShieldCheck />
-              授权
+              访问管理
             </button>
           </div>
         </div>
@@ -489,40 +492,13 @@ export function Fleet({
           }}
         />
       )}
-      {grants && (
-        <Modal heading="资源授权" close={() => manage(false)} busy={false}>
-          <MetricsPanel me={me} />
-        </Modal>
-      )}
       {selected && (
         <Modal
           heading={selected.label}
           busy={false}
           close={() => show(undefined)}
         >
-          {selected.current && <Load sample={selected.current} />}
-          {selected.readable ? (
-            <History id={selected.id} />
-          ) : (
-            <p className="node-empty">需要对方授权后才能查看资源。</p>
-          )}
-          {selected.device && (
-            <p className="node-note">
-              最近使用 {when(selected.device.seen)} ·{" "}
-              {selected.device.enrolled_label}
-            </p>
-          )}
-          {selected.device && !selected.readable && (
-            <button
-              className="ghost"
-              onClick={() => {
-                show(undefined);
-                manage(true);
-              }}
-            >
-              资源授权
-            </button>
-          )}
+          <Detail node={selected} request={request} />
         </Modal>
       )}
     </section>
@@ -614,5 +590,164 @@ function History({ id }: { id: number }) {
         <small>{when(end)}</small>
       </div>
     </div>
+  );
+}
+
+type Proc = { pid: number; name: string; cpu: number; mem: number };
+/** A read-only task manager: asked for on demand, never polled in the background. */
+function Processes({ id }: { id: number }) {
+  const [data, set] = useState<{ at: number; count: number; items: Proc[] }>();
+  const [error, fail] = useState("");
+  const [rev, again] = useState(0);
+  useEffect(() => {
+    const ac = new AbortController();
+    api<{ at: number; count: number; items: Proc[] }>(
+      `devices/${id}/processes`,
+      undefined,
+      undefined,
+      ac.signal,
+    )
+      .then((v) => {
+        if (ac.signal.aborted) return;
+        set(v);
+        fail("");
+      })
+      .catch((e) => {
+        if (ac.signal.aborted) return;
+        set(undefined);
+        fail(describe(e));
+      });
+    return () => ac.abort();
+  }, [id, rev]);
+  if (error) return <p className="node-empty">{error}</p>;
+  if (!data) return <p className="node-empty">正在读取进程列表…</p>;
+  return (
+    <>
+      <div className="between node-note">
+        <span>
+          共 {data.count} 个进程 · 显示占用最高的 {data.items.length} 个 ·{" "}
+          {when(data.at)}
+        </span>
+        <button className="ghost" onClick={() => again(rev + 1)}>
+          刷新
+        </button>
+      </div>
+      <div className="process-scroll">
+        <table className="process-list">
+          <thead>
+            <tr>
+              <th>进程</th>
+              <th>PID</th>
+              <th className="num">CPU</th>
+              <th className="num">内存</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.items.map((p) => (
+              <tr key={p.pid}>
+                <td title={p.name}>{p.name}</td>
+                <td>{p.pid}</td>
+                <td className="num">{p.cpu.toFixed(1)}%</td>
+                <td className="num">{bytes(p.mem)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
+  );
+}
+
+function Detail({
+  node: n,
+  request,
+}: {
+  node: Node;
+  request?: (device?: number) => void;
+}) {
+  const [tab, setTab] = useState("load");
+  const computer = n.device?.kind === "cli";
+  const a = n.access,
+    p = a?.state?.policy,
+    rights = a?.rights;
+  // The same spelling the command line accepts for `muster exec` and `ssh muster-…`.
+  const slug = [...n.label]
+    .map((c) => (/[\p{L}\p{N}]/u.test(c) ? c.toLowerCase() : "-"))
+    .join("");
+  return (
+    <>
+      {computer && (
+        <div className="node-tabs" role="tablist">
+          {[
+            ["load", "资源"],
+            ["processes", "进程"],
+            ["access", "访问"],
+          ].map(([key, label]) => (
+            <button
+              key={key}
+              role="tab"
+              aria-selected={tab === key}
+              onClick={() => setTab(key)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+      {tab === "load" && (
+        <>
+          {n.current && <Load sample={n.current} />}
+          {n.readable ? (
+            <History id={n.id} />
+          ) : (
+            <p className="node-empty">需要对方批准后才能查看资源。</p>
+          )}
+          {n.device && (
+            <p className="node-note">
+              最近使用 {when(n.device.seen)} · {n.device.enrolled_label}
+            </p>
+          )}
+        </>
+      )}
+      {tab === "processes" && <Processes id={n.id} />}
+      {tab === "access" && (
+        <div className="node-access">
+          <dl>
+            <dt>后台服务</dt>
+            <dd>
+              {a?.linked
+                ? `已连接${a.state?.sessions ? ` · ${a.state.sessions} 个会话进行中` : ""}`
+                : "未连接：可以离线交接，不能远程访问"}
+            </dd>
+            <dt>资源上报</dt>
+            <dd>{p?.metrics ? "开启" : "关闭"}</dd>
+            <dt>共享文件夹</dt>
+            <dd>{p?.files ? "开启" : "关闭"}</dd>
+            <dt>命令 / SSH</dt>
+            <dd>{remoteText[p?.remote ?? "off"]}</dd>
+            <dt>我的权限</dt>
+            <dd>
+              {rights?.control
+                ? "可直接执行命令和 SSH"
+                : rights?.request
+                  ? "需要对方批准"
+                  : "不可执行命令"}
+              {rights?.files ? " · 可用共享夹" : ""}
+            </dd>
+          </dl>
+          {(rights?.control || rights?.request) && (
+            <p>
+              <code>muster exec {slug} -- 命令</code>{" "}
+              <code>ssh muster-{slug}</code>
+            </p>
+          )}
+          {rights?.request && (
+            <button className="primary" onClick={() => request?.(n.id)}>
+              申请访问
+            </button>
+          )}
+        </div>
+      )}
+    </>
   );
 }

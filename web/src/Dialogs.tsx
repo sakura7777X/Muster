@@ -279,7 +279,12 @@ export function Composer({
               </button>
             </div>
           ))}
-          {tooBig && <p className="error">附件不能超过 {bytes(me.max_file)}</p>}
+          {tooBig && (
+            <p className="error">
+              超过 {bytes(me.max_file)}{" "}
+              的文件请在会话底部的输入栏发送（自动经网盘续传），或放入文件库。
+            </p>
+          )}
           {files.length > 32 && (
             <p className="error">每批最多 32 个附件，请移除多余文件。</p>
           )}

@@ -266,6 +266,9 @@ enum Command {
     },
     Remove {
         id: i64,
+        /// Also free the bytes of an attachment that was already removed. Cannot be undone.
+        #[arg(long)]
+        forever: bool,
     },
     /// Make your removed attachment available again to this space.
     Restore {
@@ -872,7 +875,10 @@ impl Api {
                     .await
             }
             Get { id, out } => self.download(id, out).await,
-            Remove { id } => request(self.post(&format!("files/{id}/remove"))).await,
+            Remove { id, forever } => {
+                let op = if forever { "purge" } else { "remove" };
+                request(self.post(&format!("files/{id}/{op}"))).await
+            }
             Restore { id } => request(self.post(&format!("files/{id}/restore"))).await,
         }
     }

@@ -1,0 +1,19 @@
+# Per-user unit: ~/.config/systemd/user/muster-daemon.service, then
+#   systemctl --user enable --now muster-daemon && loginctl enable-linger "$USER"
+# `managed` supervises the service so that signed releases pushed by the workspace
+# install while idle and roll back if the new program cannot reach the workspace.
+[Unit]
+Description=Muster background service (presence, opt-in reporting and remote access)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/muster managed -- daemon
+Environment=MUSTER_HOME=%h/.muster
+Restart=always
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=default.target

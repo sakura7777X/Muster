@@ -477,6 +477,22 @@ fn owner_history_is_not_space_membership_and_full_disk_keeps_text_working() {
     s.reject("mira", &["restore", &id], "not_found");
     s.run("lin", &["restore", &id]);
     s.run("mira", &["get", &id, "--out", "x"]);
+    // Freeing the bytes is a second, separate step, and only the sender's.
+    let objects = || fs::read_dir(s.data.join("objects")).unwrap().count();
+    let before = objects();
+    s.reject("lin", &["remove", &id, "--forever"], "not_found");
+    s.run("lin", &["remove", &id]);
+    s.reject("mira", &["remove", &id, "--forever"], "not_found");
+    assert_eq!(s.run("lin", &["remove", &id, "--forever"])["purged"], true);
+    assert!(s.run("lin", &["show", &id])["file"].is_null());
+    s.reject("lin", &["restore", &id], "not_found");
+    for _ in 0..100 {
+        if objects() < before {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    assert_eq!(objects(), before - 1);
 }
 
 #[test]

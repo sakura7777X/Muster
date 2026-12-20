@@ -1,0 +1,25 @@
+# An ordinary front page at / and the workspace behind an unlisted path.
+#
+# 1. Pick a passphrase only you know. The path is derived from it, so the page
+#    source never contains the path:
+#        printf '%s' 'your passphrase' | sha256sum | cut -c1-16     ->  3f9a1c0b7d2e4a68
+# 2. Serve Muster with MUSTER_ORIGIN=https://example.com/3f9a1c0b7d2e4a68
+# 3. Replace both occurrences of the path below, and put deploy/front/ in /srv/front
+#    (or any static site of your own with the same small script).
+#
+# On the front page, tap the mark in the footer five times and enter the passphrase.
+# The path is unlisted, not a credential: the one-time key, PIN and bans still apply.
+example.com {
+    encode zstd gzip
+    @workspace path /3f9a1c0b7d2e4a68 /3f9a1c0b7d2e4a68/*
+    handle @workspace {
+        request_body {
+            max_size 106MB
+        }
+        reverse_proxy 127.0.0.1:8787
+    }
+    handle {
+        root * /srv/front
+        file_server
+    }
+}

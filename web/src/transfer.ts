@@ -220,7 +220,7 @@ export async function upload(
   const meta = { space, path, size: file.size, sha };
   const open = () => api<Offer>("drive/uploads", meta, undefined, signal);
   const offer = await open();
-  if (offer.node) return;
+  if (offer.node) return offer.node;
   const route = `drive/uploads/${offer.upload}`;
   const parallel = !!offer.block;
   const block = offer.block ?? offer.chunk;
@@ -319,10 +319,14 @@ export async function upload(
     if (prefix !== file.size) throw Error("服务端仍有缺失分片，请继续传输");
     progress({ status: "核对原件", done: file.size });
     try {
-      await api(`${route}/finish`, {}, undefined, signal);
+      return (
+        await api<{ node: number }>(`${route}/finish`, {}, undefined, signal)
+      ).node;
     } catch (e) {
-      if (signal.aborted || e instanceof ApiError || !(await open()).node)
-        throw e;
+      const node =
+        signal.aborted || e instanceof ApiError ? 0 : (await open()).node;
+      if (!node) throw e;
+      return node;
     }
   } finally {
     clearInterval(timer);

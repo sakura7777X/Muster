@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Field Notes</title>
+<style>
+  :root { color-scheme: light dark; --fg: #1d1d1f; --dim: #86868b; --bg: #fbfbfd; --line: #e5e5ea; }
+  @media (prefers-color-scheme: dark) { :root { --fg: #f5f5f7; --dim: #8e8e93; --bg: #0b0b0c; --line: #2c2c2e; } }
+  * { box-sizing: border-box; margin: 0; }
+  body { min-height: 100vh; display: grid; grid-template-rows: 1fr auto; background: var(--bg); color: var(--fg);
+    font: 16px/1.7 -apple-system, "PingFang SC", "Segoe UI", "Microsoft YaHei UI", sans-serif; }
+  main { width: min(640px, 100% - 48px); margin: auto; padding: 72px 0; }
+  h1 { font-size: 34px; letter-spacing: -0.02em; font-weight: 650; }
+  time { display: block; margin: 10px 0 44px; color: var(--dim); font-size: 14px; }
+  article { padding: 22px 0; border-top: 1px solid var(--line); }
+  article h2 { font-size: 17px; font-weight: 600; }
+  article p { color: var(--dim); font-size: 15px; margin-top: 4px; }
+  footer { display: flex; justify-content: space-between; align-items: center; width: min(640px, 100% - 48px);
+    margin: 0 auto; padding: 22px 0 30px; color: var(--dim); font-size: 13px; border-top: 1px solid var(--line); }
+  #mark { user-select: none; -webkit-user-select: none; cursor: default; padding: 6px 0 6px 12px; }
+  #gate { display: none; width: 150px; padding: 4px 8px; font: inherit; font-size: 13px; color: var(--fg);
+    background: transparent; border: 1px solid var(--line); border-radius: 8px; outline: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Field Notes</h1>
+  <time id="today"></time>
+  <article><h2>慢一点的工具</h2><p>把常用的命令写成脚本之前，先手工做三遍。第三遍通常会发现第一遍想错了什么。</p></article>
+  <article><h2>备份不是复制</h2><p>没有演练过恢复的备份，只能算一份心理安慰。每季度挑一份，真的恢复一次。</p></article>
+  <article><h2>清单</h2><p>换机器之前：导出密钥、记下定时任务、确认域名解析的生效时间。</p></article>
+</main>
+<footer><span>© Field Notes</span><input id="gate" type="password" autocomplete="off" aria-label="·"><span id="mark">◦</span></footer>
+<script>
+  document.getElementById("today").textContent = new Date().toLocaleDateString("zh-CN", { year: "numeric", month: "long", day: "numeric", weekday: "long" });
+  // Five quick taps reveal a field. The destination is derived from what is typed,
+  // so nothing in this page names it; a wrong phrase simply does nothing.
+  (function () {
+    var taps = [], gate = document.getElementById("gate");
+    document.getElementById("mark").addEventListener("click", function () {
+      var now = Date.now();
+      taps = taps.filter(function (t) { return now - t < 3000; }).concat(now);
+      if (taps.length >= 5) { taps = []; gate.style.display = "block"; gate.focus(); }
+    });
+    gate.addEventListener("keydown", async function (e) {
+      if (e.key !== "Enter") return;
+      var phrase = gate.value; gate.value = ""; gate.style.display = "none";
+      if (!phrase || !window.crypto || !crypto.subtle) return;
+      var digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(phrase));
+      var slug = Array.from(new Uint8Array(digest)).map(function (b) { return b.toString(16).padStart(2, "0"); }).join("").slice(0, 16);
+      try {
+        var res = await fetch("/" + slug + "/api/v1/health", { cache: "no-store" });
+        if (res.ok) location.assign("/" + slug + "/");
+      } catch (_) {}
+    });
+  })();
+</script>
+</body>
+</html>

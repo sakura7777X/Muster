@@ -22,6 +22,7 @@ import {
   LogOut,
   LockKeyhole,
   Gauge,
+  ShieldCheck,
   Monitor,
   Paperclip,
   Plus,
@@ -57,6 +58,8 @@ import { Avatar, AvatarEditor, Portraits } from "./Avatar";
 import { SpaceComposer } from "./SpaceComposer";
 import { ConversationLog } from "./Conversation";
 import { Drive } from "./Drive";
+import { Access } from "./Access";
+import { UpdateBanner } from "./Update";
 import { useWorkspaceEvents } from "./live";
 import "./style.css";
 import "./inbox.css";
@@ -66,11 +69,13 @@ const nav = {
   inbox: ["收件箱", Inbox],
   files: ["文件库", Files],
   devices: ["看板", Gauge],
+  access: ["访问管理", ShieldCheck],
   archive: ["消息查阅", Archive],
 } as const;
 type Section = keyof typeof nav;
 type Location = {
   section: Section;
+  device?: number;
   space?: number;
   view?: string;
   q?: string;
@@ -117,7 +122,7 @@ function App() {
   const [attachmentView, setAttachmentView] = useState(false);
   const driveView = isFiles && !attachmentView;
   useWorkspaceEvents(!!me && !signedOut);
-  const devices = section === "devices";
+  const devices = section === "devices" || section === "access";
   const current = me?.spaces.find((s) => s.id === loc.space);
   const inline = current && section === "inbox" && !loc.thread && !loc.before;
   const conversation = inline && !view && !loc.q;
@@ -337,6 +342,8 @@ function App() {
       confirm: "已和参与者核实备份之后的进度？确认后可以继续处理。",
       remove: "移除后所有成员将不能再下载本附件。确定移除？",
       restore: "恢复后当前空间的成员可再次下载此附件。确定恢复？",
+      purge:
+        "彻底删除会释放空间，之后无法恢复，备份中的旧副本不受影响。确定删除？",
     };
     if (prompts[type] && !window.confirm(prompts[type])) return;
     setBusy(true);
@@ -344,7 +351,7 @@ function App() {
     try {
       if (type === "read")
         await api("read", { space: m.space_id, through: m.id });
-      else if (type === "remove" || type === "restore")
+      else if (type === "remove" || type === "restore" || type === "purge")
         await api(`files/${m.id}/${type}`, {});
       else
         await publish(
@@ -635,13 +642,23 @@ function App() {
               快照恢复，请核对之后的交接记录。
             </div>
           )}
+          <UpdateBanner />
           {home && <Statistics me={me} unread={unread} go={go} />}
           {home && me.owner && (
             <Fleet me={me} overview={() => go({ section: "devices" })} />
           )}
           <Drive me={me} visible={driveView} initial={loc.space} />
           {driveView ? null : devices ? (
-            <Fleet me={me} revoke={revoke} saved={reload} />
+            section === "access" ? (
+              <Access me={me} preset={loc.device} />
+            ) : (
+              <Fleet
+                me={me}
+                revoke={revoke}
+                saved={reload}
+                request={(device) => go({ section: "access", device })}
+              />
+            )
           ) : (
             <div className={home ? "layout" : "layout wide"}>
               <section

@@ -63,7 +63,7 @@ def exercise(bindir, web, root, large):
                 assert p.poll() is None, "Server exited"
                 try:
                     with api("health") as r:
-                        assert json.load(r)["version"] == "0.2.2"
+                        assert json.load(r)["version"] == "0.3.0"
                     break
                 except urllib.error.URLError:
                     time.sleep(.05)
@@ -196,20 +196,20 @@ def exercise(bindir, web, root, large):
         assert reading("peer") is None
         assert reading("guest") is None
         client("peer", "metrics", worker, fail=True)
-        grant = client("peer", "request-metrics", worker, "--reason", "QA")["id"]
-        client("peer", "decide", grant, "approve", fail=True)
-        client("worker", "decide", grant, "approve")
+        grant = client("peer", "access", "request", worker, "--scope", "view", "--reason", "QA")["id"]
+        client("peer", "access", "approve", grant, fail=True)
+        client("worker", "access", "approve", grant)
         assert client("peer", "metrics", worker)["last"]["mem_total"] > 0
         assert reading("peer")["mem_total"] > 0
-        client("worker", "decide", grant, "revoke")
+        client("worker", "access", "revoke", grant)
         assert reading("peer") is None
         client("peer", "metrics", worker, fail=True)
-        print("PASS MCP handoff and scoped exchange; trash/restore; local probe opt-in and grant revocation", flush=True)
+        print("PASS MCP handoff and scoped exchange; trash/restore; local probe opt-in and signed access approval and revocation", flush=True)
         keys = root/"test-keys"
         run(signer, "keygen", keys)
         bundle = root/"bundle"
         run(signer, "publish", "--key", keys/"release.pk8", "--binary", cli, "--output", bundle,
-            "--sequence", 42, "--version", "0.2.2", "--os", {"win32":"windows","darwin":"macos"}.get(os.sys.platform,"linux"),
+            "--sequence", 42, "--version", "0.3.0", "--os", {"win32":"windows","darwin":"macos"}.get(os.sys.platform,"linux"),
             "--arch", {"amd64":"x86_64","arm64":"aarch64"}.get(platform.machine().lower(),platform.machine().lower()))
         client("worker", "update", "trust", keys/"release.pub")
         sig = bundle/"release.sig"

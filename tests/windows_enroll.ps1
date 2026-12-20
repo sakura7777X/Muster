@@ -56,7 +56,7 @@ try {
         try {
             $http = New-Object Net.WebClient
             $http.Proxy = $null
-            ($http.DownloadString("http://127.0.0.1:$port/muster/api/v1/health") | ConvertFrom-Json).version -eq '0.2.2'
+            ($http.DownloadString("http://127.0.0.1:$port/muster/api/v1/health") | ConvertFrom-Json).version -eq '0.3.0'
         } catch {}
     } 'isolated server'
     $null = Start-Process $launcher -PassThru

@@ -60,7 +60,7 @@ def exercise(action, fixture, binaries, web, lab):
             assert proc.poll() is None, "Fixture server exited"
             try:
                 with http.open(site+"/api/v1/health", timeout=2) as response:
-                    assert json.load(response)["version"] == "0.2.2"
+                    assert json.load(response)["version"] == "0.3.0"
                 break
             except OSError:
                 time.sleep(.05)

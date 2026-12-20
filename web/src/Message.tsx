@@ -115,9 +115,14 @@ export function Card({
             <small>{file.removed ? "已移除" : bytes(file.size)}</small>
           </span>
           {file.removed && author && (
-            <button disabled={busy} onClick={() => act(m, "restore")}>
-              恢复附件
-            </button>
+            <>
+              <button disabled={busy} onClick={() => act(m, "restore")}>
+                恢复附件
+              </button>
+              <button disabled={busy} onClick={() => act(m, "purge")}>
+                彻底删除
+              </button>
+            </>
           )}
           {!file.removed && (
             <>
