@@ -4,6 +4,8 @@
 
 **0.1.0-alpha.4 · Windows 双击直达，网页用预设 PIN 和一次性密钥绑定。** [启动与运维](docs/runbook.md) · [完整方案](docs/plan.md) · [独立仓库](https://github.com/sakura7777X/Muster)
 
+**新 Agent 接手维护，先读 [项目交接：现状、代码地图、验证记录与下一步](docs/HANDOFF.md)。** 如果只负责部署或日常使用，直接选择下面对应的手册。
+
 ## 按身份选手册
 
 | 发给谁 | 文件 | 从这里解决什么事 |
