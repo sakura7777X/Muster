@@ -5,9 +5,10 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use muster::{DRIVE_CHUNK, digest, file_digest, private_dir, safe_component};
+use muster::{DRIVE_BLOCK, DRIVE_CHUNK, digest, file_digest, private_dir, safe_component};
 use serde_json::{Value, json};
 use tempfile::NamedTempFile;
+use tokio::task::JoinSet;
 
 use super::{Api, number, request, response, text};
 
@@ -149,32 +150,66 @@ impl Api {
             .await?;
             if session["node"].is_null() {
                 let id = text(&session, "upload")?;
-                let mut offset = number(&session, "offset")? as u64;
-                ensure!(offset <= size, "Invalid server offset");
-                f.seek(SeekFrom::Start(offset))?;
-                while offset < size {
-                    let mut chunk = vec![0; (size - offset).min(DRIVE_CHUNK as u64) as usize];
-                    f.read_exact(&mut chunk)?;
-                    let result = request(
-                        self.http
-                            .put(format!("{}/drive/uploads/{id}", self.base))
-                            .bearer_auth(&self.token)
-                            .query(&[("offset", offset)])
-                            .body(chunk),
-                    )
-                    .await?;
-                    let next = number(&result, "offset")? as u64;
-                    ensure!(
-                        next == size.min(offset + DRIVE_CHUNK as u64),
-                        "Invalid offset"
-                    );
-                    offset = next;
-                }
+                self.upload_blocks(&mut f, size, &session).await?;
                 request(self.post(&format!("drive/uploads/{id}/finish"))).await?;
             }
             count += 1;
         }
         Ok(json!({"files":count,"space":space}))
+    }
+    async fn upload_blocks(&self, file: &mut fs::File, size: u64, session: &Value) -> Result<()> {
+        let id = text(session, "upload")?;
+        let mut prefix = number(session, "offset")? as u64;
+        ensure!(prefix <= size, "Invalid server offset");
+        let parallel = session["block"] == DRIVE_BLOCK;
+        let block = if parallel { DRIVE_BLOCK } else { DRIVE_CHUNK } as u64;
+        let saved = session["parts"].as_array();
+        let mut next = prefix;
+        let mut pending = JoinSet::new();
+        while prefix < size || !pending.is_empty() {
+            while next < size
+                && pending.len() < if parallel { 4 } else { 1 }
+                && next < prefix + 16 * block
+            {
+                let offset = next;
+                next = size.min(next + block);
+                if parallel && saved.is_some_and(|parts| parts.iter().any(|v| v == offset)) {
+                    continue;
+                }
+                let mut chunk = vec![0; (next - offset) as usize];
+                file.seek(SeekFrom::Start(offset))?;
+                file.read_exact(&mut chunk)?;
+                let mut req = self
+                    .http
+                    .put(format!("{}/drive/uploads/{id}", self.base))
+                    .bearer_auth(&self.token)
+                    .query(&[("offset", offset)])
+                    .body(chunk);
+                if parallel {
+                    req = req.query(&[("parallel", true)]);
+                }
+                pending.spawn(async move {
+                    let ack = request(req).await?;
+                    let at = number(&ack, "offset")? as u64;
+                    ensure!(
+                        at <= size
+                            && if parallel {
+                                ack["accepted"] == next
+                            } else {
+                                at == next
+                            },
+                        "Invalid confirmation"
+                    );
+                    Ok::<u64, anyhow::Error>(at)
+                });
+            }
+            let ack = pending
+                .join_next()
+                .await
+                .context("Missing block acknowledgement")???;
+            prefix = prefix.max(ack);
+        }
+        Ok(())
     }
     pub(super) async fn find_node(&self, remote: &str) -> Result<(i64, Value)> {
         let (space, path) = self.location(remote).await?;

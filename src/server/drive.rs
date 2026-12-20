@@ -8,11 +8,14 @@ use std::{
 use axum::{
     Json,
     body::{Body, Bytes},
-    extract::{Path, Query, State},
+    extract::{
+        Path, Query, State, WebSocketUpgrade,
+        ws::{Message, WebSocket},
+    },
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use muster::{DRIVE_CHUNK, safe_component};
+use muster::{DRIVE_BLOCK, DRIVE_CHUNK, safe_component};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -54,6 +57,8 @@ pub struct Upload {
 #[derive(Deserialize)]
 pub struct Offset {
     offset: u64,
+    #[serde(default)]
+    parallel: bool,
 }
 
 fn validate(path: &str, allow_root: bool) -> Result<()> {
@@ -133,7 +138,7 @@ pub async fn start(State(app): State<App>, h: HeaderMap, Json(u): Json<Upload>) 
             return Ok(Json(json!({"node":id,"offset":size})));
         }
         if let Some((id,offset))=db.query_row("SELECT id,received FROM drive_uploads WHERE space=? AND path=? AND uploader=? AND size=? AND sha=? AND expires>unixepoch()",params![u.space,u.path,me.name,u.size as i64,u.sha],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?))).optional()?{
-            return Ok(Json(json!({"upload":id,"offset":offset,"chunk":DRIVE_CHUNK})));
+            return offer(db,id,offset);
         }
         capacity(db,&app,u.size)?;
         if db.query_row("SELECT count(*) FROM drive_uploads WHERE uploader=?",[&me.name],|r|r.get::<_,u32>(0))?>=16{return Err(BUSY);}
@@ -141,8 +146,20 @@ pub async fn start(State(app): State<App>, h: HeaderMap, Json(u): Json<Upload>) 
         db.execute("INSERT INTO drive_uploads(id,space,path,uploader,size,sha,expires) VALUES(?,?,?,?,?,?,unixepoch()+86400)",params![id,u.space,u.path,me.name,u.size as i64,u.sha])?;
         File::create_new(app.root.join("objects").join(&id))?.sync_all()?;
         #[cfg(unix)] File::open(app.root.join("objects"))?.sync_all()?;
-        Ok(Json(json!({"upload":id,"offset":0,"chunk":DRIVE_CHUNK})))
+        offer(db,id,0)
     }).await
+}
+const WINDOW: usize = 16;
+fn offer(db: &Connection, id: String, offset: i64) -> Data {
+    let parts = rows(
+        db,
+        "SELECT start FROM drive_parts WHERE upload=? ORDER BY start",
+        [&id],
+        |r| r.get::<_, i64>(0),
+    )?;
+    Ok(Json(
+        json!({"upload":id,"offset":offset,"chunk":DRIVE_CHUNK,"block":DRIVE_BLOCK,"window":WINDOW,"parts":parts}),
+    ))
 }
 struct Session {
     space: i64,
@@ -168,43 +185,173 @@ pub async fn part(
     let headers = h.clone();
     let probe = id.clone();
     let _permit = app.uploads.clone().try_acquire_owned().map_err(|_| BUSY)?;
+    let limit = if q.parallel { DRIVE_BLOCK } else { DRIVE_CHUNK };
     app.db
         .run(move |db| session(db, &headers, &probe).map(|_| ()))
         .await?;
     let bytes: Bytes = tokio::time::timeout(
         Duration::from_secs(120),
-        axum::body::to_bytes(body.into_body(), DRIVE_CHUNK),
+        axum::body::to_bytes(body.into_body(), limit),
     )
     .await
     .map_err(|_| BUSY)?
     .map_err(|_| BAD)?;
+    store(&app, h, id, q, bytes).await
+}
+
+// Independent WebSockets avoid multiplexing all upload traffic over a single
+// lossy HTTP/2 connection. The cookie never appears in a URL or a frame.
+pub async fn stream(
+    State(app): State<App>,
+    h: HeaderMap,
+    Path(id): Path<Uuid>,
+    ws: WebSocketUpgrade,
+) -> Result<Response> {
+    if h.get(header::ORIGIN)
+        .is_none_or(|v| v != app.origin.as_str())
+        || !h.contains_key(header::COOKIE)
+    {
+        return Err(AUTH);
+    }
+    let id = id.to_string();
+    let key = id.clone();
+    let headers = h.clone();
     app.db
+        .run(move |db| session(db, &headers, &key).map(|_| ()))
+        .await?;
+    let permit = app
+        .transfer_sockets
         .clone()
-        .run(move |db| {
-            let (_, s) = session(db, &h, &id)?;
-            if q.offset != s.offset {
-                return Err(CONFLICT);
+        .try_acquire_owned()
+        .map_err(|_| BUSY)?;
+    Ok(ws
+        .max_frame_size(DRIVE_BLOCK + 8)
+        .max_message_size(DRIVE_BLOCK + 8)
+        .on_upgrade(move |socket| async move {
+            let _permit = permit;
+            receive_blocks(app, h, id, socket).await;
+        })
+        .into_response())
+}
+
+async fn receive_blocks(app: App, h: HeaderMap, id: String, mut ws: WebSocket) {
+    while let Ok(Some(Ok(msg))) = tokio::time::timeout(Duration::from_secs(90), ws.recv()).await {
+        let mut data = match msg {
+            Message::Binary(data) if data.len() > 8 => data,
+            Message::Ping(_) | Message::Pong(_) => continue,
+            _ => break,
+        };
+        let offset = u64::from_le_bytes(data.split_to(8)[..].try_into().unwrap());
+        let result = match app.uploads.try_acquire() {
+            Ok(_permit) => {
+                store(
+                    &app,
+                    h.clone(),
+                    id.clone(),
+                    Offset {
+                        offset,
+                        parallel: true,
+                    },
+                    data,
+                )
+                .await
             }
-            if bytes.is_empty() || bytes.len() as u64 != (s.size - s.offset).min(DRIVE_CHUNK as u64)
+            Err(_) => Err(BUSY),
+        };
+        let (reply, done) = match result {
+            Ok(Json(ack)) => (ack, false),
+            Err(e) => (json!({"error":e.1,"status":e.0.as_u16()}), true),
+        };
+        if !matches!(
+            tokio::time::timeout(
+                Duration::from_secs(10),
+                ws.send(Message::Text(reply.to_string().into()))
+            )
+            .await,
+            Ok(Ok(()))
+        ) || done
+        {
+            break;
+        }
+    }
+}
+
+async fn store(app: &App, h: HeaderMap, id: String, q: Offset, bytes: Bytes) -> Data {
+    let object = app.root.join("objects").join(&id);
+    app.db
+        .run(move |db| {
+            // Recheck the session, lock state and membership for every block,
+            // including frames from sockets opened before a revocation.
+            let (_, s) = session(db, &h, &id)?;
+            let block = DRIVE_BLOCK as u64;
+            let unit = if q.parallel {
+                block
+            } else {
+                DRIVE_CHUNK as u64
+            };
+            if q.offset >= s.size
+                || !q.offset.is_multiple_of(block)
+                || bytes.len() as u64 != (s.size - q.offset).min(unit)
             {
                 return Err(BAD);
             }
-            // A crash after fsync but before COMMIT leaves only an uncommitted tail.
-            let mut file = OpenOptions::new()
-                .write(true)
-                .open(app.root.join("objects").join(&id))?;
+            if !q.parallel && q.offset != s.offset || q.offset >= s.offset + WINDOW as u64 * block {
+                return Err(CONFLICT);
+            }
+            let end = q.offset + bytes.len() as u64;
+            if q.parallel
+                && (q.offset < s.offset
+                    || db.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM drive_parts WHERE upload=? AND start=?)",
+                        params![id, q.offset as i64],
+                        |r| r.get::<_, bool>(0),
+                    )?)
+            {
+                return Ok(Json(json!({"offset":s.offset,"accepted":end})));
+            }
+            let mut file = OpenOptions::new().write(true).open(object)?;
             if file.metadata()?.len() < s.offset {
                 return Err(INTERNAL);
             }
-            file.seek(SeekFrom::Start(s.offset))?;
+            file.seek(SeekFrom::Start(q.offset))?;
             file.write_all(&bytes)?;
             file.sync_data()?;
-            let offset = s.offset + bytes.len() as u64;
+            // Never advertise a hole as a resumable prefix. The file is durable
+            // before any receipt, and the receipts advance in the same transaction.
+            let mut offset = s.offset;
+            if q.offset == s.offset {
+                offset = end;
+                if q.parallel {
+                    for start in rows(
+                        db,
+                        "SELECT start FROM drive_parts WHERE upload=? ORDER BY start",
+                        [&id],
+                        |r| r.get::<_, i64>(0),
+                    )? {
+                        if start as u64 != offset {
+                            break;
+                        }
+                        offset = s.size.min(offset + block);
+                    }
+                    db.execute(
+                        "DELETE FROM drive_parts WHERE upload=? AND start<?",
+                        params![id, offset as i64],
+                    )?;
+                } else {
+                    // A legacy writer resumes sequentially at the first gap.
+                    db.execute("DELETE FROM drive_parts WHERE upload=?", [&id])?;
+                }
+            } else {
+                db.execute(
+                    "INSERT INTO drive_parts(upload,start) VALUES(?,?)",
+                    params![id, q.offset as i64],
+                )?;
+            }
             db.execute(
                 "UPDATE drive_uploads SET received=?,expires=unixepoch()+86400 WHERE id=?",
                 params![offset as i64, id],
             )?;
-            Ok(Json(json!({"offset":offset})))
+            Ok(Json(json!({"offset":offset,"accepted":end})))
         })
         .await
 }

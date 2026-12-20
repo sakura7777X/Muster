@@ -16,6 +16,7 @@ pub use enrollment::enroll_device;
 pub const MAX_FILE: u64 = 100 * 1024 * 1024;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const DRIVE_CHUNK: usize = 4 * 1024 * 1024;
+pub const DRIVE_BLOCK: usize = 256 * 1024;
 
 pub fn safe_component(name: &str) -> bool {
     let stem = name

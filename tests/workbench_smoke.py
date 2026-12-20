@@ -134,11 +134,24 @@ def exercise(bindir, web, root, large):
             session = json.load(r)["upload"]
         with api(f"drive/uploads/{session}?offset=0", first, "PUT", cookie) as r:
             assert json.load(r)["offset"] == chunk
+        block = 256 * 1024
+        for index in (3, 1, 3):
+            start = chunk + block * index
+            with api(f"drive/uploads/{session}?parallel=true&offset={start}", bytes(block), "PUT", cookie) as r:
+                ack = json.load(r)
+                assert ack["offset"] == chunk and ack["accepted"] == start + block
+        try:
+            api(f"drive/uploads/{session}/finish", {}, cookie=cookie).close()
+        except urllib.error.HTTPError as e:
+            assert e.code == 409
+        else:
+            raise AssertionError("Published a sparse upload with holes")
         assert client("worker", "ls", "/public/daily")["items"] == []
     with serve():
         with api("drive/uploads", upload, cookie=cookie) as r:
             resumed = json.load(r)
             assert resumed["upload"] == session and resumed["offset"] == chunk
+            assert resumed["parts"] == [chunk+block,chunk+3*block]
         client("worker", "cp", source, "/public/daily/report.bin")
         entry, = client("peer", "ls", "/public/daily")["items"]
         assert entry["size"] == size and entry["sha"] == sha
@@ -154,7 +167,7 @@ def exercise(bindir, web, root, large):
         (collision/"report.bin").mkdir(parents=True)
         client("peer", "pull", "/public/daily", collision, fail=True)
         assert list((collision/"report.bin").iterdir()) == []
-        print(f"PASS {size} bytes: persisted offset {chunk}, resume, range download, SHA-256, ACL", flush=True)
+        print(f"PASS {size} bytes: legacy prefix {chunk}, sparse restart, duplicate ACK, range download, SHA-256, ACL", flush=True)
         task = mcp("worker", "send", {"space": public, "text": "QA", "assignee": "Peer", "key": "workbench-mcp-send"})
         claimed = mcp("peer", "claim", {"id": task["id"], "version": 1, "key": "workbench-mcp-claim"})
         mcp("peer", "done", {"id": task["id"], "version": claimed["version"], "text": "done", "key": "workbench-mcp-done"})
@@ -174,12 +187,22 @@ def exercise(bindir, web, root, large):
         client("worker", "daemon", "--once", fail=True)
         client("worker", "policy", "on")
         client("worker", "daemon", "--once")
+        def reading(viewer):
+            status = client(viewer, "fleet")
+            assert bool(status["host"]) == (viewer == "owner")
+            return next(item["last"] for item in status["items"] if item["id"] == worker)
+
+        assert reading("owner")["mem_total"] > 0
+        assert reading("peer") is None
+        assert reading("guest") is None
         client("peer", "metrics", worker, fail=True)
         grant = client("peer", "request-metrics", worker, "--reason", "QA")["id"]
         client("peer", "decide", grant, "approve", fail=True)
         client("worker", "decide", grant, "approve")
         assert client("peer", "metrics", worker)["last"]["mem_total"] > 0
+        assert reading("peer")["mem_total"] > 0
         client("worker", "decide", grant, "revoke")
+        assert reading("peer") is None
         client("peer", "metrics", worker, fail=True)
         print("PASS MCP handoff and scoped exchange; trash/restore; local probe opt-in and grant revocation", flush=True)
         keys = root/"test-keys"

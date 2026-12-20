@@ -3,6 +3,22 @@
 .drive-preview pre,.message-code{overflow:auto;max-height:300px;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
 .transfer-pill{position:fixed;z-index:20;bottom:calc(76px + env(safe-area-inset-bottom));right:16px;border-radius:12px;background:var(--surface-2);color:var(--fg-1);padding:12px;box-shadow:0 4px 18px #0003}
 .transfer-pill button{margin-left:12px}
+.transfer-pill{width:min(340px,calc(100vw - 32px));border:1px solid var(--line-strong);overflow-wrap:anywhere}
+.transfer-line{display:grid;min-width:0;gap:6px;margin-top:4px}
+.transfer-line .between{align-items:baseline;gap:8px;font-size:13px}
+.transfer-line .between span{flex:none;color:var(--accent-text);font-size:12px}
+.transfer-line small{color:var(--fg-3);font-size:12px;line-height:1.7}
+.drive .drive-queue{background:var(--surface-1);border-radius:14px;padding:14px 18px}
+.drive .drive-queue>.between{margin-bottom:12px}
+.drive .drive-queue>.drive-row:last-child{padding-bottom:2px}
+.drive .drive-queue .drive-row>button{font-size:12px;color:var(--fg-2)}
+.drive-bar button:not(.primary):not(.ghost),.drive-crumb button,.drive-row>button{padding:5px;border-radius:7px}
+.drive-bar button:not(.primary):not(.ghost):hover,.drive-crumb button:hover,.drive-row>button:hover{background:var(--surface-3);color:var(--accent-text)}
+.drive-row button svg,.drive-crumb svg{color:var(--fg-3)}
+.drive .drive-grid .drive-row{align-items:center;gap:6px}
+.drive .drive-grid{grid-template-columns:repeat(auto-fill,minmax(min(280px,100%),1fr))}
+.drive .drive-grid .drive-row>div:first-of-type {flex-basis:75%}
+.drive .drive-grid .drive-row>svg:first-child{width:26px;height:26px;color:var(--accent)}
 .drive .metric-line {width:100%;height:40px}
 .drive {padding:clamp(14px,3vw,28px);border-radius:14px;min-width:0}
 .drive-bar,.drive-crumb,.drive-crumb span,.drive-row {display:flex;align-items:center;gap:10px;flex-wrap:wrap}

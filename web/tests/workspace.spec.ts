@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { execFileSync, spawn } from "node:child_process";
-import { randomInt } from "node:crypto";
+import { createHash, randomBytes, randomInt } from "node:crypto";
 import { createServer } from "node:net";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -263,6 +263,45 @@ for (const prefix of ["", "/muster"]) {
       await drive.getByRole("button",{name:"网格视图"}).click();
       await page.screenshot({path:info.outputPath("drive.png")});
       await drive.getByRole("button",{name:"关闭预览"}).click();
+      if(!prefix) {
+        // Keep the TCP lanes independent. Lose one *reply* after the server
+        // has stored the block, and pause with other frames in flight.
+        let lanes=0,lost=false,replayed=false,acks=0;
+        await page.routeWebSocket(/\/drive\/uploads\/[^/]+\/stream$/,socket=>{
+          const server=socket.connectToServer();
+          let closed=false;
+          socket.onClose(()=>{closed=true;void server.close()});
+          lanes++;
+          server.onMessage(async msg=>{
+            if(!lost){lost=true;await socket.close();await server.close();return}
+            acks++;
+            await new Promise(r=>setTimeout(r,35));
+            if(!closed)socket.send(msg);
+          });
+        });
+        page.on("response",res=>{
+          if(res.request().method()==="PUT"&&res.url().includes("parallel=true")&&res.ok())replayed=true;
+        });
+        const file=randomBytes(60*1024*1024+137);
+        const path=info.outputPath("sixty.bin");
+        writeFileSync(path,file);
+        await drive.locator('input[type=file]').first().setInputFiles(path);
+        const start=Date.now();
+        await button("开始 / 继续").click();
+        await expect.poll(()=>acks).toBeGreaterThan(6);
+        await expect.poll(()=>replayed).toBeTruthy();
+        await expect(drive.locator(".drive-queue")).toContainText("4 路");
+        await page.screenshot({path:info.outputPath("upload.png")});
+        await button("暂停").click();
+        await expect(drive.locator(".drive-queue")).toContainText("已暂停");
+        expect(lanes).toBe(4);
+        await button("开始 / 继续").click();
+        const link=drive.getByLabel("下载 sixty.bin");
+        await expect(link).toBeVisible({timeout:20000});
+        const stored=await page.request.get(new URL((await link.getAttribute("href"))!,page.url()).href);
+        expect(createHash("sha256").update(await stored.body()).digest("hex")).toBe(createHash("sha256").update(file).digest("hex"));
+        console.log(`60 MiB loopback, lost ack, pause/resume, download + SHA: ${Date.now()-start} ms`);
+      }
       const folder=info.outputPath("fixtures","bundle"), nested=resolve(folder,"nested");
       mkdirSync(nested,{recursive:true});
       writeFileSync(resolve(nested,"note.txt"),"folder transfer");

@@ -49,6 +49,8 @@ enum Command {
     Check,
     Status,
     Devices,
+    /// Live resource snapshot. Host metrics are owner-only.
+    Fleet,
     /// Serve workspace tools over MCP stdio. Does not start a network listener.
     Mcp,
     Update {
@@ -130,6 +132,9 @@ enum Command {
         note: String,
         #[arg(long, default_value = "auto")]
         icon: String,
+        /// Owner-only city key from the offline map; omit to keep the current pin.
+        #[arg(long)]
+        city: Option<String>,
     },
     Spaces,
     Project {
@@ -547,15 +552,17 @@ impl Api {
                 .await
             }
             Devices => Ok(request(self.get("me")).await?["devices"].take()),
+            Fleet => request(self.get("fleet")).await,
             DeviceProfile {
                 id,
                 name,
                 note,
                 icon,
+                city,
             } => {
                 request(
                     self.post(&format!("devices/{id}/profile"))
-                        .json(&json!({"display_name":name,"note":note,"icon":icon})),
+                        .json(&json!({"display_name":name,"note":note,"icon":icon,"city":city})),
                 )
                 .await
             }

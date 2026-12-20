@@ -158,6 +158,7 @@ struct App {
     proxy_client_ip: bool,
     events: tokio::sync::broadcast::Sender<live::Change>,
     sockets: Arc<Semaphore>,
+    transfer_sockets: Arc<Semaphore>,
     probes: Arc<Mutex<live::Probes>>,
     host_label: String,
     host_city: String,
@@ -250,6 +251,7 @@ async fn main() -> Result<()> {
         proxy_client_ip,
         events: tokio::sync::broadcast::channel(128).0,
         sockets: Arc::new(Semaphore::new(128)),
+        transfer_sockets: Arc::new(Semaphore::new(16)),
         probes: Default::default(),
         host_label,
         host_city,
@@ -296,6 +298,7 @@ async fn main() -> Result<()> {
         .route("/files/{id}/{operation}", post(post::visibility))
         .layer(DefaultBodyLimit::max(65536))
         .route("/drive/uploads/{id}", put(drive::part))
+        .route("/drive/uploads/{id}/stream", get(drive::stream))
         .route(
             "/post",
             post(post::publish).layer(DefaultBodyLimit::max(MAX_FILE as usize + 65536)),

@@ -11,8 +11,7 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
-import { sha256 } from "@noble/hashes/sha2.js";
-import { bytesToHex } from "@noble/hashes/utils.js";
+import { upload, type Progress } from "./transfer";
 import { api, ApiError, bytes, describe, publish, title, type Me } from "./api";
 import { canPreviewImage, ImagePreview } from "./MessageBody";
 
@@ -24,15 +23,12 @@ type Node = {
   uploader: string;
   sha: string;
 };
-type Job = {
+type Job = Progress & {
   key: string;
   space: number;
   path: string;
   file: globalThis.File | null;
   done: number;
-  status: string;
-  upload?: string;
-  rate?: number;
 };
 type Entry = {
   name: string;
@@ -47,6 +43,42 @@ type Entry = {
 };
 const base = (path: string) => path.split("/").pop()!;
 const join = (a: string, b: string) => [a, b].filter(Boolean).join("/");
+function TransferLine({ job: j }: { job: Job }) {
+  const size = j.file?.size ?? 0;
+  const live = j.status === "传输中";
+  const percent = size ? Math.floor((100 * j.done) / size) : 0;
+  const remaining = live && j.rate ? Math.ceil((size - j.done) / j.rate) : null;
+  return (
+    <div className="transfer-line">
+      <div className="between">
+        <b>{j.path}</b>
+        <span>
+          {j.status}
+          {j.status === "校验中"
+            ? ` ${j.hashPercent ?? 0}%`
+            : size
+              ? ` · ${percent}%`
+              : ""}
+        </span>
+      </div>
+      {size > 0 && j.status !== "已完成" && (
+        <progress aria-label="服务端已确认" max={size} value={j.done} />
+      )}
+      <small>
+        {size > 0 && `已确认 ${bytes(j.done)} / ${bytes(size)}`}
+        {live && !!j.lanes && ` · ${j.lanes} 路`}
+        {live &&
+          !!j.sent &&
+          j.sent > j.done &&
+          ` · 待确认 ${bytes(j.sent - j.done)}`}
+        {live && (j.rate ? ` · ${bytes(j.rate)}/s` : ` · ${j.elapsed ?? 0} 秒`)}
+        {remaining !== null &&
+          ` · 约 ${remaining > 60 ? `${Math.ceil(remaining / 60)} 分钟` : `${remaining} 秒`}`}
+        {!!j.retries && ` · 重试 ${j.retries} 次`}
+      </small>
+    </div>
+  );
+}
 async function collect(
   entries: Entry[],
   prefix: string,
@@ -157,10 +189,13 @@ export function Drive({
     };
   }, [visible]);
   useEffect(() => {
+    setItems([]);
+    setPreview(null);
+    setError("");
+  }, [space, path, trash]);
+  useEffect(() => {
     if (!visible || !space) return;
     const ac = new AbortController();
-    setItems([]);
-    setError("");
     async function load() {
       const all: Node[] = [];
       let after = 0;
@@ -223,6 +258,7 @@ export function Drive({
     setError("");
     const call = <T,>(route: string, body?: unknown) =>
       api<T>(route, body, undefined, ac.signal);
+    const created = new Set<string>();
     for (const job of jobs.filter((j) => j.status !== "已完成")) {
       try {
         const parts = job.path.split("/");
@@ -230,63 +266,24 @@ export function Drive({
         let dir = "";
         for (const name of parts) {
           dir = join(dir, name);
+          const key = `${job.space}/${dir}`;
+          if (created.has(key)) continue;
           await call("drive/mkdir", { space: job.space, path: dir });
+          created.add(key);
         }
         if (job.file) {
-          const f = job.file,
-            hash = sha256.create(),
-            chunk = 4 * 1024 * 1024;
-          patch(job.key, { status: "校验中" });
-          for (let i = 0; i < f.size; i += chunk) {
-            ac.signal.throwIfAborted();
-            hash.update(
-              new Uint8Array(await f.slice(i, i + chunk).arrayBuffer()),
-            );
-          }
-          const s = await call<{
-            upload: string;
-            offset: number;
-            chunk: number;
-            node?: number;
-          }>("drive/uploads", {
-            space: job.space,
-            path: job.path,
-            size: f.size,
-            sha: bytesToHex(hash.digest()),
-          });
-          if (!s.node) {
-            patch(job.key, {
-              upload: s.upload,
-              status: "传输中",
-              done: s.offset,
-            });
-            const start = performance.now();
-            for (let i = s.offset; i < f.size; i += s.chunk) {
-              const r = await fetch(
-                `./api/v1/drive/uploads/${s.upload}?offset=${i}`,
-                {
-                  method: "PUT",
-                  body: f.slice(i, i + s.chunk),
-                  signal: ac.signal,
-                },
-              );
-              if (!r.ok) throw Error(`传输未确认 (${r.status})`);
-              const done = (await r.json()).offset;
-              patch(job.key, {
-                done,
-                rate:
-                  ((done - s.offset) * 1000) /
-                  Math.max(1, performance.now() - start),
-              });
-            }
-            await call(`drive/uploads/${s.upload}/finish`, {});
-          }
+          await upload(job.file, job.space, job.path, ac.signal, (delta) =>
+            patch(job.key, delta),
+          );
         }
         patch(job.key, { status: "已完成", done: job.file?.size ?? 0 });
         bump((n) => n + 1);
       } catch (e) {
         if (mounted.current) {
-          patch(job.key, { status: ac.signal.aborted ? "已暂停" : "待重试" });
+          patch(job.key, {
+            status: ac.signal.aborted ? "已暂停" : "待重试",
+            sent: undefined,
+          });
           if (!ac.signal.aborted)
             setError(e instanceof Error ? e.message : describe(e));
         }
@@ -312,6 +309,11 @@ export function Drive({
         网盘传输 · {jobs.filter((j) => j.status === "已完成").length}/
         {jobs.length}
         <button onClick={() => controller.current?.abort()}>暂停</button>
+        {jobs
+          .filter((j) => j.status === "传输中")
+          .map((j) => (
+            <TransferLine key={j.key} job={j} />
+          ))}
       </div>
     ) : null;
   return (
@@ -601,14 +603,8 @@ export function Drive({
           {jobs.map((j) => (
             <div className="drive-row" key={j.key}>
               <div>
-                <b>{j.path}</b>
-                <small>
-                  {me.spaces.find((s) => s.id === j.space)?.title} · {j.status}{" "}
-                  · {bytes(j.done)} / {bytes(j.file?.size ?? 0)}
-                  {!!j.file?.size &&
-                    ` · ${Math.floor((j.done * 100) / j.file.size)}%`}
-                  {j.status === "传输中" && !!j.rate && ` · ${bytes(j.rate)}/s`}
-                </small>
+                <small>{me.spaces.find((s) => s.id === j.space)?.title}</small>
+                <TransferLine job={j} />
               </div>
               {!running && (
                 <button
