@@ -319,6 +319,51 @@ for (const prefix of ["", "/muster"]) {
       await page.locator(".spaces button").filter({hasText:"@Lin"}).click();
       const editor=page.getByLabel("发到 @Lin");
       const log=page.locator(".conversation-log");
+      const photo=async () => {
+        const png=await page.evaluate(()=>{
+          const c=document.createElement("canvas");
+          c.width=500;c.height=300;
+          const ctx=c.getContext("2d")!;
+          const gradient=ctx.createLinearGradient(105,0,395,300);
+          gradient.addColorStop(0,"#193452");
+          gradient.addColorStop(1,"#047675");
+          ctx.fillStyle=gradient;
+          ctx.fillRect(0,0,c.width,c.height);
+          ctx.fillStyle="#ffdf97";
+          ctx.beginPath();ctx.arc(266,158,79,0,Math.PI*2);ctx.fill();
+          ctx.fillStyle=gradient;
+          ctx.beginPath();ctx.arc(300,130,72,0,Math.PI*2);ctx.fill();
+          return c.toDataURL().split(",")[1];
+        });
+        await page.locator("dialog input[type=file]").setInputFiles({
+          name:"night.png",mimeType:"image/png",buffer:Buffer.from(png,"base64"),
+        });
+        await page.getByLabel("缩放头像").press("ArrowRight");
+        await page.locator("dialog canvas").press("ArrowLeft");
+      };
+      await button("更换头像").click();
+      await photo();
+      await button("关闭").click();
+      await expect(page.locator(".profile-photo img")).toHaveCount(0);
+      await button("更换头像").click();
+      await photo();
+      await page.screenshot({path:info.outputPath("avatar.png")});
+      await button("保存头像").click();
+      const portrait=page.locator(".profile-photo img");
+      await expect(portrait).toHaveJSProperty("naturalWidth",160);
+      const original=new URL((await portrait.getAttribute("src"))!,page.url()).href;
+      await expect(log.locator(".avatar img").first()).toHaveJSProperty("naturalWidth",160);
+      const malformed=await page.request.post(`${url}/api/v1/me/avatar`,{
+        headers:{origin,"idempotency-key":"invalid-avatar-size"},data:{pixels:"YWJj"}
+      });
+      expect(malformed.status()).toBe(400);
+      const badMember=await page.request.post(`${url}/api/v1/me/avatar`,{
+        headers:{origin,"idempotency-key":"invalid-profile-target"},data:{member:"Lin",reset:null}
+      });
+      expect(badMember.ok()).toBeFalsy();
+      const peer=JSON.parse(cli("Lin",["status"]));
+      expect(original.endsWith(peer.avatars.Sakura)).toBeTruthy();
+      expect(peer.avatars.Lin).toBeUndefined();
       const short=async (text:string)=>{
         await editor.fill(text+"\n\n\n\n");
         await editor.press("Control+Enter");
@@ -334,11 +379,40 @@ for (const prefix of ["", "/muster"]) {
       await page.screenshot({path:info.outputPath("inbox.png")});
       await page.setViewportSize({width:360,height:780});
       await theme.click();
+      await expect(page.locator("html")).toHaveAttribute("data-theme","light");
+      // Verify the actual inherited ink as well as the theme flag on WebKit.
+      await expect.poll(()=>joined.locator(".body").evaluate(el=>{
+        const ctx=document.createElement("canvas").getContext("2d")!;
+        ctx.fillStyle=getComputedStyle(el).color;
+        ctx.fillRect(0,0,1,1);
+        return ctx.getImageData(0,0,1,1).data[0];
+      })).toBeLessThan(80);
       await expect(editor).toBeInViewport();
+      await expect(joined).toBeInViewport();
       expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
       await page.screenshot({path:info.outputPath("inbox-mobile.png")});
+      await button("个人菜单").click();
+      await button("更换头像").click();
+      await button("恢复默认").click();
+      await button("保存头像").click();
+      await expect(portrait).toHaveCount(0);
+      expect((await page.request.get(original)).status()).toBe(404);
+      await button("个人菜单").click();
+      await button("更换头像").click();
+      await photo();
+      await button("保存头像").click();
+      await expect(portrait).toHaveJSProperty("naturalWidth",160);
+      const privateImage=new URL((await portrait.getAttribute("src"))!,page.url()).href;
+      expect(privateImage).not.toBe(original);
+      await button("锁定工作区").click();
+      await expect(button("解锁工作区")).toBeVisible();
+      expect((await page.request.get(privateImage)).status()).toBe(423);
+      await page.getByLabel("PIN 码",{exact:true}).fill(pin);
+      await button("解锁工作区").click();
+      await expect(portrait).toHaveJSProperty("naturalWidth",160);
       await theme.click();
       await page.setViewportSize({width:1380,height:860});
+      await page.locator(".spaces button").filter({hasText:"@Lin"}).click();
       await page.getByLabel("发到 @Lin").fill("inline message");
       await button("发送消息").click();
       await expect(page.getByText("inline message",{exact:true})).toBeVisible();
@@ -369,6 +443,8 @@ for (const prefix of ["", "/muster"]) {
       execFileSync(server,[...args,"set-pin","Guest"],{input:pin+"\n"});
       await bind(admin("web-key","Guest"));
       await expect(page.locator(".spaces button")).toHaveCount(1);
+      expect((await page.request.get(privateImage)).status()).toBe(404);
+      expect((await (await page.request.get(`${url}/api/v1/me`)).json()).avatars.Sakura).toBeUndefined();
       await expect(page.locator(".spaces")).toContainText("@Lin");
       await expect(page.getByRole("button",{name:"新建项目"})).toHaveCount(0);
       await expect(button("消息查阅")).toHaveCount(0);

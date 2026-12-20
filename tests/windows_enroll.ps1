@@ -56,7 +56,7 @@ try {
         try {
             $http = New-Object Net.WebClient
             $http.Proxy = $null
-            ($http.DownloadString("http://127.0.0.1:$port/muster/api/v1/health") | ConvertFrom-Json).version -eq '0.2.1'
+            ($http.DownloadString("http://127.0.0.1:$port/muster/api/v1/health") | ConvertFrom-Json).version -eq '0.2.2'
         } catch {}
     } 'isolated server'
     $null = Start-Process $launcher -PassThru
@@ -79,7 +79,13 @@ try {
     if ($LASTEXITCODE -ne 0 -or $me.name -ne 'LabOwner' -or $me.devices.Count -ne 1) {
         throw 'CLI and window did not share one registered identity'
     }
-    Write-Output 'PASS Windows/WebView2: first-run form -> enrolled workspace -> same identity in CLI'
+    $nameProperty = [Windows.Automation.AutomationElement]::NameProperty
+    $photo = -join ([char[]](0x66f4,0x6362,0x5934,0x50cf))
+    $choose = -join ([char[]](0x9009,0x62e9,0x7167,0x7247))
+    $edit = Wait-For { Find-UI (LabWindow) $nameProperty $photo } 'profile avatar trigger'
+    $edit.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $null = Wait-For { Find-UI (LabWindow) $nameProperty $choose } 'photo picker action'
+    Write-Output 'PASS Windows/WebView2: first-run form -> shared CLI identity -> avatar editor'
 } finally {
     Get-Process -Name 'muster-enrollment-test' -ErrorAction SilentlyContinue |
         Where-Object { $_.Path -eq $launcher } | Stop-Process

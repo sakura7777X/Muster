@@ -5,9 +5,8 @@ import {
   ArrowLeft,
   ArrowUpRight,
   KeyRound,
-  Laptop,
+  Camera,
   HardDrive,
-  PanelsTopLeft,
   CircleCheck,
   MessagesSquare,
   CheckCheck,
@@ -53,7 +52,8 @@ import { Frame } from "./Frame";
 import { DropFiles } from "./DropFiles";
 import { RecentDevices, Statistics, EmptyArt } from "./Dashboard";
 import { Fleet } from "./Fleet";
-import { Avatar, Card } from "./Message";
+import { Card } from "./Message";
+import { Avatar, AvatarEditor, Portraits } from "./Avatar";
 import { SpaceComposer } from "./SpaceComposer";
 import { ConversationLog } from "./Conversation";
 import { Drive } from "./Drive";
@@ -108,6 +108,7 @@ function App() {
   const [search, setSearch] = useState("");
   const [menu, setMenu] = useState(false);
   const [keyOpen, setKeyOpen] = useState(false);
+  const [editingAvatar, setEditingAvatar] = useState(false);
   const active = useRef<AbortController | null>(null);
   const { section, view } = loc;
   const archive = section === "archive";
@@ -138,6 +139,7 @@ function App() {
     setLocked(pinOnly);
     setModal(null);
     setKeyOpen(false);
+    setEditingAvatar(false);
     go(empty);
   }
   async function logout() {
@@ -429,7 +431,7 @@ function App() {
       ))}
     </div>
   );
-  return (
+  const workspace = (
     <div className="shell sky">
       <aside className="rail">
         <Brand />
@@ -454,7 +456,15 @@ function App() {
         </nav>
         {spaces}
         <div className="profile satin">
-          {me.desktop ? <Laptop /> : <PanelsTopLeft />}
+          <button
+            className="profile-photo"
+            aria-label="更换头像"
+            title="更换头像"
+            onClick={() => setEditingAvatar(true)}
+          >
+            <Avatar name={me.name} />
+            <Camera />
+          </button>
           <div>
             <b>{thisDevice?.label ?? me.name}</b>
             <small>
@@ -522,6 +532,14 @@ function App() {
           {menu && (
             <div className="popover satin">
               <strong>{me.name}</strong>
+              <button
+                onClick={() => {
+                  setMenu(false);
+                  setEditingAvatar(true);
+                }}
+              >
+                <Camera /> 更换头像
+              </button>
               {me.can_project && (
                 <button onClick={project}>
                   <FolderPlus />
@@ -811,7 +829,7 @@ function App() {
                     key={`${current.id}:${composerEpoch}`}
                     me={me}
                     space={current}
-                    captureDrops={!modal && !keyOpen}
+                    captureDrops={!modal && !keyOpen && !editingAvatar}
                     sent={reload}
                   />
                 )}
@@ -918,7 +936,17 @@ function App() {
         </div>
       </main>
       {keyOpen && me.desktop && <BrowserKey close={() => setKeyOpen(false)} />}
-      {!modal && !driveView && !inline && (
+      {editingAvatar && (
+        <AvatarEditor
+          me={me}
+          close={() => setEditingAvatar(false)}
+          saved={() => {
+            setEditingAvatar(false);
+            reload();
+          }}
+        />
+      )}
+      {!modal && !driveView && !inline && !editingAvatar && (
         <DropFiles
           hint={
             archive || keyOpen
@@ -952,6 +980,7 @@ function App() {
       )}
     </div>
   );
+  return <Portraits value={me.avatars ?? {}}>{workspace}</Portraits>;
 }
 
 if (window.musterFrame) document.documentElement.dataset.frame = "";

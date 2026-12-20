@@ -12,6 +12,7 @@ export type Space = {
 };
 export type Me = {
   name: string;
+  avatars: Record<string, string>;
   owner: boolean;
   role: string;
   can_project: boolean;

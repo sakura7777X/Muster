@@ -9,14 +9,7 @@ import {
 import { bytes, title, when, type Me, type Message, type Space } from "./api";
 import type { Draft } from "./Dialogs";
 import { canPreviewImage, ImagePreview, MessageBody } from "./MessageBody";
-
-export function Avatar({ name }: { name: string }) {
-  return (
-    <span aria-hidden className={`avatar tint${name.codePointAt(0)! % 5}`}>
-      {Array.from(name)[0].toUpperCase()}
-    </span>
-  );
-}
+import { Avatar } from "./Avatar";
 
 type Props = {
   message: Message;
@@ -85,8 +78,12 @@ export function Card({
             </div>
           </>
         )}
-        <time title={timestamp} dateTime={new Date(m.created * 1000).toISOString()}>
-          {!joined && <span>{timestamp.slice(0, -5)}</span>}{timestamp.slice(-5)}
+        <time
+          title={timestamp}
+          dateTime={new Date(m.created * 1000).toISOString()}
+        >
+          {!joined && <span>{timestamp.slice(0, -5)}</span>}
+          {timestamp.slice(-5)}
         </time>
       </header>
       {m.reply && (

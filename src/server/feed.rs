@@ -20,6 +20,9 @@ pub async fn overview(State(app): State<App>, h: HeaderMap) -> Data {
     app.db.run(move|db|{
         let me=actor(db,&h)?;
         let members=rows(db,"SELECT member FROM roster WHERE viewer=? ORDER BY member",[&me.name],|r|r.get::<_,String>(0))?;
+        let avatars=rows(db,"SELECT a.member,a.revision FROM avatars a JOIN roster r ON a.member=r.member WHERE r.viewer=?",[&me.name],|r|{
+            Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))
+        })?.into_iter().collect::<std::collections::BTreeMap<_,_>>();
         let projects=matches!(me.role.as_str(),"owner"|"chief"|"agent");
         let project_members=if projects { rows(db,"SELECT name FROM members WHERE enabled=1 AND role IN ('owner','chief','agent') ORDER BY name",[],|r|r.get::<_,String>(0))? } else {vec![]};
         let spaces=rows(db,"SELECT s.id,s.kind,s.title,s.creator,
@@ -48,7 +51,7 @@ pub async fn overview(State(app): State<App>, h: HeaderMap) -> Data {
         let snapshot:Option<i64>=db.query_row("SELECT value FROM metadata WHERE key='snapshot'",[],|r|r.get(0)).optional()?;
         Ok(Json(json!({"name":me.name,"owner":me.owner,"role":me.role,"can_project":projects,"project_members":project_members,"device":me.device,"desktop":me.desktop,"members":members,"devices":devices,
             "spaces":spaces,"pending":pending,"max_file":MAX_FILE,"version":VERSION,"storage":storage,
-            "restored":recovery,"snapshot":snapshot})))
+            "restored":recovery,"snapshot":snapshot,"avatars":avatars})))
     }).await
 }
 

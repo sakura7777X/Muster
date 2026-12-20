@@ -1,5 +1,6 @@
 mod admin;
 mod auth;
+mod avatar;
 mod browser;
 mod db;
 mod drive;
@@ -272,6 +273,11 @@ async fn main() -> Result<()> {
         .route("/web/revoke", post(browser::revoke))
         .route("/logout", post(auth::logout))
         .route("/me", get(feed::overview))
+        .route(
+            "/me/avatar",
+            post(avatar::save).layer(DefaultBodyLimit::max(140_000)),
+        )
+        .route("/avatars/{revision}", get(avatar::read))
         .route("/ws", get(live::socket))
         .route("/probe", post(live::report))
         .route("/fleet", get(live::fleet))

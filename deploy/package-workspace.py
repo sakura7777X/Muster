@@ -27,7 +27,7 @@ def main():
     with (ROOT / "Cargo.toml").open("rb") as f:
         version = tomllib.load(f)["package"]["version"]
     manifest = json.dumps({"product":"Muster","version":version,"platform":args.platform,
-                           "git":rev,"database_schema":5}, indent=2).encode() + b"\n"
+                           "git":rev,"database_schema":6}, indent=2).encode() + b"\n"
     files = {"README.md": ROOT/"README.md"}
     files.update({path.relative_to(ROOT).as_posix():path for path in (ROOT/"web/dist").rglob("*")
                   if path.is_file() and not path.is_symlink()})
