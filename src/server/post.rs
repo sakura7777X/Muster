@@ -33,23 +33,7 @@ use super::{
 
 fn validate(file: &Attachment) -> Result<()> {
     let name = &file.name;
-    let stem = name
-        .split('.')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_uppercase();
-    if name.is_empty()
-        || name.len() > 240
-        || name.ends_with(['.', ' '])
-        || name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|'])
-        || name.chars().any(char::is_control)
-        || matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
-            && stem.len() == 4
-            && stem.as_bytes()[3].is_ascii_digit())
-        || file.sha256.len() != 64
-    {
+    if !muster::safe_component(name) || file.sha256.len() != 64 {
         return Err(BAD);
     }
     if file.size > MAX_FILE {
@@ -122,10 +106,17 @@ fn fingerprint<'a>(post: &'a Post, me: &Actor) -> (&'static str, Option<i64>, &'
     ("post", post.action.as_ref().map(|_| me.device), post)
 }
 
-fn capacity(db: &Connection, app: &App, size: u64) -> Result<()> {
-    let used: i64 = db.query_row("SELECT coalesce(sum(size),0) FROM files", [], |r| r.get(0))?;
-    let need = app.reserved.load(Ordering::Relaxed) + size;
-    if used as u64 + need > app.quota || fs2::available_space(&app.root)? < need + 128 * 1024 * 1024
+pub(super) fn capacity(db: &Connection, app: &App, size: u64) -> Result<()> {
+    let (used, remaining) =
+        db.query_row("SELECT used+reserved,remaining FROM disk_usage", [], |r| {
+            Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64))
+        })?;
+    let need = app.reserved.load(Ordering::Relaxed).saturating_add(size);
+    if used.saturating_add(need) > app.quota
+        || fs2::available_space(&app.root)?
+            < need
+                .saturating_add(remaining)
+                .saturating_add(128 * 1024 * 1024)
     {
         return Err(FULL);
     }
@@ -220,7 +211,9 @@ async fn receive(app: App, h: HeaderMap, mut form: Multipart) -> Data {
     if form.next_field().await.map_err(|_| BAD)?.is_some() {
         return Err(BAD);
     }
-    app.db
+    let events = app.events.clone();
+    let result = app
+        .db
         .run(move |db| {
             let _reservation = reservation;
             let me = actor(db, &h)?;
@@ -245,7 +238,9 @@ async fn receive(app: App, h: HeaderMap, mut form: Multipart) -> Data {
             })?;
             Ok(Json(result))
         })
-        .await
+        .await?;
+    let _ = events.send(super::live::Change::Space(space));
+    Ok(result)
 }
 
 fn insert(db: &Connection, me: &Actor, p: &Post) -> Result<i64> {

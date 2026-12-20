@@ -1,3 +1,16 @@
+.drive-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:12px}
+.drive-grid .drive-row,.drive-preview{border:1px solid var(--line-strong);border-radius:10px;padding:12px;background:var(--surface-1)}
+.drive-preview pre,.message-code{overflow:auto;max-height:300px;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
+.transfer-pill{position:fixed;z-index:20;bottom:calc(76px + env(safe-area-inset-bottom));right:16px;border-radius:12px;background:var(--surface-2);color:var(--fg-1);padding:12px;box-shadow:0 4px 18px #0003}
+.transfer-pill button{margin-left:12px}
+.drive .metric-line {width:100%;height:40px}
+.drive {padding:clamp(14px,3vw,28px);border-radius:14px;min-width:0}
+.drive-bar,.drive-crumb,.drive-crumb span,.drive-row {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.drive-bar {margin-bottom:16px}.drive-bar label {flex:1;min-width:160px}.drive-bar select {display:block;width:100%}
+.drive-crumb {color:var(--muted);padding:10px 0;border-top:1px solid var(--line)}
+.drive svg {width:17px;height:17px}.drive-row {padding:12px 0;border-top:1px solid var(--line)}
+.drive-row>div {flex:1;min-width:90px;overflow-wrap:anywhere}.drive-row small {display:block;color:var(--muted)}
+.drive-empty {padding:24px 0;color:var(--muted)}.drive-queue {margin-top:20px;border:1px solid var(--line);border-radius:8px;padding:12px}
 .space-composer {
   display: grid;
   gap: 10px;

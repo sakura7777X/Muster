@@ -4,6 +4,18 @@ permissions:
   contents: read
 
 jobs:
+  mac-desktop:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - run: sh deploy/package-macos.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: muster-macos
+          path: target/Muster-macOS-*.zip
+          retention-days: 14
   handoff:
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -20,13 +32,14 @@ jobs:
       - run: cargo test --locked --all-targets
       - run: npm ci && npm run build
         working-directory: web
+      - run: python3 tests/workbench_smoke.py --bin target/debug --web web/dist
       - run: npx playwright install --with-deps chromium && npm test
         working-directory: web
       - name: Package tested Linux revision
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           cargo build --release --locked
-          tar -czf muster-linux-x64.tar.gz web/dist docs deploy/Caddyfile deploy/muster.service README.md -C target/release muster muster-server
+          tar -czf muster-linux-x64.tar.gz web/dist docs deploy/Caddyfile deploy/Caddyfile.subpath deploy/muster.service deploy/muster-probe.service README.md -C target/release muster muster-server muster-release
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:

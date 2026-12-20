@@ -53,6 +53,8 @@ import { DropFiles } from "./DropFiles";
 import { DeviceList, Statistics, EmptyArt } from "./Dashboard";
 import { Avatar, Card } from "./Message";
 import { SpaceComposer } from "./SpaceComposer";
+import { Drive } from "./Drive";
+import { useWorkspaceEvents } from "./live";
 import "./style.css";
 
 const nav = {
@@ -107,6 +109,9 @@ function App() {
   const archive = section === "archive";
   const home = section === "home";
   const isFiles = section === "files";
+  const [attachmentView, setAttachmentView] = useState(false);
+  const driveView = isFiles && !attachmentView;
+  useWorkspaceEvents(!!me && !signedOut);
   const devices = section === "devices";
   const current = me?.spaces.find((s) => s.id === loc.space);
   const reload = () => setRefresh((i) => i + 1);
@@ -200,14 +205,15 @@ function App() {
           setNotice("已不在此空间，已返回收件箱。");
           return;
         }
-        const content = devices
-          ? null
-          : await api<Page>(
-              "messages?" + query(loc),
-              undefined,
-              undefined,
-              signal,
-            );
+        const content =
+          devices || driveView
+            ? null
+            : await api<Page>(
+                "messages?" + query(loc),
+                undefined,
+                undefined,
+                signal,
+              );
         if (!signal.aborted) {
           setPage(content);
           setError("");
@@ -231,13 +237,15 @@ function App() {
       if (!document.hidden) sync();
     };
     const timer = archive ? undefined : setInterval(poll, 15000);
+    window.addEventListener("muster-change", poll);
     document.addEventListener("visibilitychange", poll);
     return () => {
       clearInterval(timer);
+      window.removeEventListener("muster-change", poll);
       document.removeEventListener("visibilitychange", poll);
       active.current?.abort();
     };
-  }, [loc, signedOut, refresh]);
+  }, [loc, signedOut, refresh, driveView]);
 
   if (signedOut)
     return (
@@ -524,7 +532,15 @@ function App() {
                           : "消息、回复与待办"}
               </p>
             </div>
-            {!archive && !devices && (
+            {isFiles && (
+              <button
+                className="ghost"
+                onClick={() => setAttachmentView(!attachmentView)}
+              >
+                {driveView ? "会话附件" : "空间网盘"}
+              </button>
+            )}
+            {!archive && !devices && !driveView && (
               <div className="row">
                 {home && me.can_project && (
                   <button className="ghost new-project" onClick={project}>
@@ -564,7 +580,8 @@ function App() {
             </div>
           )}
           {home && <Statistics me={me} unread={unread} go={go} />}
-          {devices ? (
+          <Drive me={me} visible={driveView} initial={loc.space} />
+          {driveView ? null : devices ? (
             <section className="devices">
               <DeviceList me={me} revoke={revoke} saved={reload} />
             </section>
@@ -859,7 +876,7 @@ function App() {
         </div>
       </main>
       {keyOpen && me.desktop && <BrowserKey close={() => setKeyOpen(false)} />}
-      {!modal && (
+      {!modal && !driveView && (
         <DropFiles
           hint={
             archive || keyOpen

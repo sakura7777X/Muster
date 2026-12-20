@@ -1,8 +1,13 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn main() {
-    eprintln!("The Muster desktop launcher requires Windows and WebView2.");
+    eprintln!("Muster desktop supports Windows and macOS; use the web workspace or CLI here.");
+}
+
+#[cfg(target_os = "macos")]
+fn main() -> anyhow::Result<()> {
+    desktop::run()
 }
 
 #[cfg(windows)]
@@ -25,9 +30,10 @@ fn main() {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod desktop {
     use anyhow::{Context, Result, ensure};
+    use muster::policy::LocalPolicy;
     use muster::{Identity, desktop_input, private_dir, site_url};
     use reqwest::{
         Client,
@@ -35,6 +41,7 @@ mod desktop {
         redirect::Policy,
     };
     use serde_json::{Value, json};
+    use std::process::{Child, Command, Stdio};
     use std::{
         fs::File,
         path::{Path, PathBuf},
@@ -44,15 +51,67 @@ mod desktop {
         dpi::LogicalSize,
         event::{Event, WindowEvent},
         event_loop::{ControlFlow, EventLoopBuilder},
-        platform::windows::{IconExtWindows, WindowBuilderExtWindows},
-        window::{Icon, WindowBuilder},
+        window::WindowBuilder,
     };
+    #[cfg(windows)]
+    use tao::{
+        platform::windows::{IconExtWindows, WindowBuilderExtWindows},
+        window::Icon,
+    };
+    use tray_icon::{
+        TrayIconBuilder,
+        menu::{CheckMenuItem, Menu, MenuEvent, MenuItem},
+    };
+
+    struct Companion(Option<Child>);
+    impl Companion {
+        fn stop(&mut self) {
+            if let Some(mut p) = self.0.take() {
+                let _ = p.kill();
+                let _ = p.wait();
+            }
+        }
+        fn start(&mut self, home: &Path) -> Result<()> {
+            self.stop();
+            let exe = std::env::current_exe()?.with_file_name(if cfg!(windows) {
+                "muster.exe"
+            } else {
+                "muster"
+            });
+            let mut cmd = Command::new(exe);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x08000000);
+            }
+            self.0 = Some(
+                cmd.arg("--home")
+                    .arg(home)
+                    .arg("daemon")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()?,
+            );
+            Ok(())
+        }
+    }
+    impl Drop for Companion {
+        fn drop(&mut self) {
+            self.stop();
+        }
+    }
     use wry::{NewWindowResponse, WebContext, WebViewBuilder};
 
     enum Frame {
         Minimize,
         Maximize,
         Close,
+        Show,
+        ToggleProbe,
+        Quit,
+        #[cfg(windows)]
+        ToggleStartup,
     }
 
     #[derive(serde::Deserialize)]
@@ -85,7 +144,10 @@ mod desktop {
     }
 
     fn first_run(home: PathBuf) -> Result<()> {
+        #[cfg(windows)]
         const PAGE: &str = "http://muster-setup.localhost/";
+        #[cfg(target_os = "macos")]
+        const PAGE: &str = "muster-setup://localhost/";
         private_dir(&home)?;
         let events = EventLoopBuilder::<SetupEvent>::with_user_event().build();
         let proxy = events.create_proxy();
@@ -200,22 +262,88 @@ mod desktop {
         let mut context = WebContext::new(Some(data));
         let events = EventLoopBuilder::<Frame>::with_user_event().build();
         let proxy = events.create_proxy();
+        #[cfg(windows)]
         let icon =
             Icon::from_path(std::env::current_exe()?.with_file_name("Muster.ico"), None).ok();
-        let window = WindowBuilder::new()
-            .with_title("Muster")
+        let window = WindowBuilder::new().with_title("Muster");
+        #[cfg(windows)]
+        let window = window
             .with_window_icon(icon)
             .with_decorations(false)
-            .with_undecorated_shadow(true)
+            .with_undecorated_shadow(true);
+        let window = window
             .with_inner_size(LogicalSize::new(1160, 800))
             .with_min_inner_size(LogicalSize::new(360, 480))
             .build(&events)?;
         let root = format!("{site}/");
         let page = root.clone();
+        let menu = Menu::new();
+        let show = MenuItem::with_id("show", "打开工作区", true, None);
+        let probe = CheckMenuItem::with_id(
+            "probe",
+            "允许本机上报资源",
+            true,
+            LocalPolicy::read(&home).is_ok_and(|p| p.share_metrics),
+            None,
+        );
+        let quit = MenuItem::with_id("quit", "退出 Muster", true, None);
+        menu.append_items(&[&show, &probe])?;
+        #[cfg(windows)]
+        let startup = CheckMenuItem::with_id(
+            "startup",
+            "登录 Windows 后启动",
+            true,
+            startup_enabled(),
+            None,
+        );
+        #[cfg(windows)]
+        menu.append(&startup)?;
+        menu.append(&quit)?;
+        let mut pixels = Vec::with_capacity(32 * 32 * 4);
+        for y in 0i32..32 {
+            for x in 0i32..32 {
+                let on = (7..=24).contains(&y)
+                    && (x == 7
+                        || x == 8
+                        || x == 23
+                        || x == 24
+                        || ((8..=23).contains(&x) && (y - 7 - (x - 8).min(23 - x)).abs() <= 1));
+                pixels.extend(if on {
+                    [232, 208, 169, 255]
+                } else {
+                    [44, 41, 38, 255]
+                });
+            }
+        }
+        let _tray = TrayIconBuilder::new()
+            .with_menu(Box::new(menu))
+            .with_tooltip("Muster")
+            .with_icon(tray_icon::Icon::from_rgba(pixels, 32, 32)?)
+            .build()?;
+        let mut companion = Companion(None);
+        if probe.is_checked() && companion.start(&home).is_err() {
+            probe.set_checked(false);
+        }
+        let tray_proxy = events.create_proxy();
+        MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| {
+            let action = match e.id.as_ref() {
+                "show" => Frame::Show,
+                "probe" => Frame::ToggleProbe,
+                "quit" => Frame::Quit,
+                #[cfg(windows)]
+                "startup" => Frame::ToggleStartup,
+                _ => return,
+            };
+            let _ = tray_proxy.send_event(action);
+        })));
         let webview = WebViewBuilder::new_with_web_context(&mut context)
             .with_incognito(true)
             .with_devtools(false)
-            .with_initialization_script("window.musterFrame=true")
+            .with_initialization_script(if cfg!(windows) {
+                "window.musterFrame=true"
+            } else {
+                "window.musterFrame=false"
+            })
             .with_ipc_handler(move |request| {
                 if request.uri().to_string() != page {
                     return;
@@ -233,16 +361,43 @@ mod desktop {
             .with_url_and_headers(format!("{site}/api/v1/desktop/open"), headers)
             .build(&window)?;
         events.run(move |event, _, flow| {
-            let _keep_alive = (&window, &webview, &context);
+            let _keep_alive = (&window, &webview, &context, &_tray);
             *flow = ControlFlow::Wait;
             match event {
                 Event::UserEvent(Frame::Minimize) => window.set_minimized(true),
                 Event::UserEvent(Frame::Maximize) => window.set_maximized(!window.is_maximized()),
+                Event::UserEvent(Frame::Show) => {
+                    window.set_visible(true);
+                    window.set_minimized(false);
+                    window.set_focus();
+                }
+                Event::UserEvent(Frame::ToggleProbe) => {
+                    let enabled = probe.is_checked() && companion.start(&home).is_ok();
+                    if (LocalPolicy {
+                        share_metrics: enabled,
+                    })
+                    .save(&home)
+                    .is_err()
+                        || !enabled
+                    {
+                        companion.stop();
+                        probe.set_checked(false);
+                    }
+                }
+                #[cfg(windows)]
+                Event::UserEvent(Frame::ToggleStartup) => {
+                    let _ = set_startup(startup.is_checked());
+                    startup.set_checked(startup_enabled());
+                }
+                Event::UserEvent(Frame::Quit) => {
+                    companion.stop();
+                    *flow = ControlFlow::Exit;
+                }
                 Event::UserEvent(Frame::Close)
                 | Event::WindowEvent {
                     event: WindowEvent::CloseRequested,
                     ..
-                } => *flow = ControlFlow::Exit,
+                } => window.set_visible(false),
                 Event::WindowEvent {
                     event: WindowEvent::Resized(_),
                     ..
@@ -255,5 +410,28 @@ mod desktop {
                 _ => {}
             }
         })
+    }
+    #[cfg(windows)]
+    const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    #[cfg(windows)]
+    fn startup_enabled() -> bool {
+        winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+            .open_subkey(RUN_KEY)
+            .and_then(|k| k.get_value::<String, _>("Muster"))
+            .is_ok()
+    }
+    #[cfg(windows)]
+    fn set_startup(on: bool) -> Result<()> {
+        let (k, _) =
+            winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).create_subkey(RUN_KEY)?;
+        if on {
+            k.set_value(
+                "Muster",
+                &format!("\"{}\"", std::env::current_exe()?.display()),
+            )?;
+        } else if startup_enabled() {
+            k.delete_value("Muster")?;
+        }
+        Ok(())
     }
 }

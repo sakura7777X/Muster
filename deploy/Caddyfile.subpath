@@ -1,0 +1,13 @@
+# Match MUSTER_ORIGIN=https://example.com/workspace. The prefix is not a credential.
+example.com {
+    @workspace path /workspace /workspace/*
+    handle @workspace {
+        request_body {
+            max_size 106MB
+        }
+        reverse_proxy 127.0.0.1:8787
+    }
+    handle {
+        respond "Not found" 404
+    }
+}

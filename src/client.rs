@@ -1,3 +1,7 @@
+mod client_drive;
+mod daemon;
+mod mcp;
+mod updater;
 use std::{
     fs,
     io::{self, IsTerminal},
@@ -45,6 +49,78 @@ enum Command {
     Check,
     Status,
     Devices,
+    /// Serve workspace tools over MCP stdio. Does not start a network listener.
+    Mcp,
+    Update {
+        #[command(subcommand)]
+        action: updater::Update,
+    },
+    Managed {
+        #[arg(last = true, required = true)]
+        args: Vec<String>,
+    },
+    /// Report resource totals only when local sharing is enabled. No command listener.
+    Daemon {
+        #[arg(long)]
+        once: bool,
+    },
+    /// Change this machine's opt-in probe policy, never the server's.
+    Policy {
+        #[arg(value_parser=["on","off","show"],default_value="show")]
+        setting: String,
+    },
+    Metrics {
+        device: i64,
+    },
+    RequestMetrics {
+        device: i64,
+        #[arg(long)]
+        reason: String,
+        #[arg(long, default_value_t = 30)]
+        minutes: u32,
+    },
+    Grants,
+    Decide {
+        id: i64,
+        #[arg(value_parser=["approve","deny","revoke"])]
+        decision: String,
+    },
+    Ls {
+        path: String,
+        #[arg(long)]
+        trash: bool,
+    },
+    Mkdir {
+        path: String,
+    },
+    Mv {
+        from: String,
+        to: String,
+    },
+    Cp {
+        source: PathBuf,
+        destination: String,
+        #[arg(short = 'r', long)]
+        recursive: bool,
+    },
+    Pull {
+        source: String,
+        destination: PathBuf,
+    },
+    Rm {
+        path: String,
+    },
+    Untrash {
+        node: i64,
+    },
+    Purge {
+        node: i64,
+        #[arg(long, required = true)]
+        confirmed: bool,
+    },
+    Share {
+        path: String,
+    },
     /// Edit the display profile of an active device (owner only).
     DeviceProfile {
         id: i64,
@@ -145,7 +221,7 @@ enum Command {
     },
 }
 
-#[derive(Args)]
+#[derive(Args, Default)]
 struct Filter {
     #[arg(long, group = "filter")]
     pending: bool,
@@ -186,6 +262,7 @@ struct Api {
     base: String,
     token: String,
     key: String,
+    home: PathBuf,
 }
 
 async fn response(req: RequestBuilder) -> Result<Response> {
@@ -254,6 +331,10 @@ impl Api {
             base,
             token: text(&login, "token")?.into(),
             key: key.unwrap_or_else(|| Uuid::new_v4().to_string()),
+            home: path
+                .parent()
+                .context("Missing identity directory")?
+                .to_owned(),
         })
     }
     fn get(&self, route: &str) -> RequestBuilder {
@@ -412,6 +493,59 @@ impl Api {
                 Ok(json!({"pending":me["pending"],"unread":unread,"restored":me["restored"]}))
             }
             Status => request(self.get("me")).await,
+            Daemon { .. } | Policy { .. } | Mcp | Update { .. } | Managed { .. } => unreachable!(),
+            Metrics { device } => request(self.get(&format!("devices/{device}/metrics"))).await,
+            RequestMetrics {
+                device,
+                reason,
+                minutes,
+            } => {
+                request(
+                    self.post("metrics/grants")
+                        .json(&json!({"device":device,"reason":reason,"minutes":minutes})),
+                )
+                .await
+            }
+            Grants => request(self.get("metrics/grants")).await,
+            Decide { id, decision } => {
+                request(self.post(&format!("metrics/grants/{id}/{decision}"))).await
+            }
+            Ls { path, trash } => self.ls(&path, trash).await,
+            Mkdir { path } => self.make_dir(&path).await,
+            Mv { from, to } => self.move_node(&from, &to).await,
+            Cp {
+                source,
+                destination,
+                recursive,
+            } => self.copy_to(&source, &destination, recursive).await,
+            Pull {
+                source,
+                destination,
+            } => {
+                self.pull(&source, destination, &self.home.join("downloads"))
+                    .await
+            }
+            Rm { path } => {
+                let (_, n) = self.find_node(&path).await?;
+                request(self.post(&format!("drive/nodes/{}/trash", number(&n, "id")?))).await
+            }
+            Untrash { node } => request(self.post(&format!("drive/nodes/{node}/restore"))).await,
+            Purge { node, .. } => request(self.post(&format!("drive/nodes/{node}/purge"))).await,
+            Share { path } => {
+                let (space, n) = self.find_node(&path).await?;
+                ensure!(n["directory"] == false, "Select a file");
+                self.upload(
+                    Post {
+                        space,
+                        ..Default::default()
+                    },
+                    Content {
+                        text: format!("muster:file:{}\n{}", number(&n, "id")?, text(&n, "path")?),
+                        file: None,
+                    },
+                )
+                .await
+            }
             Devices => Ok(request(self.get("me")).await?["devices"].take()),
             DeviceProfile {
                 id,
@@ -539,7 +673,26 @@ async fn main() -> Result<()> {
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(930))
         .build()?;
-    let result = if let Command::Enroll { server, label } = &args.command {
+    if matches!(args.command, Command::Mcp) {
+        return mcp::run(&root, http).await;
+    }
+    if let Command::Managed { args } = args.command {
+        let status = updater::managed(&root, &http, args).await?;
+        std::process::exit(status);
+    }
+    let result = if let Command::Update { action } = args.command {
+        updater::run(&root, &http, action).await?
+    } else if let Command::Policy { setting } = &args.command {
+        let mut policy = muster::policy::LocalPolicy::read(&root)?;
+        if setting != "show" {
+            policy.share_metrics = setting == "on";
+            policy.save(&root)?;
+        }
+        json!(policy)
+    } else if let Command::Daemon { once } = &args.command {
+        daemon::run(&root, http, *once).await?;
+        json!({"reported":true})
+    } else if let Command::Enroll { server, label } = &args.command {
         enroll(&http, &path, server, label).await?
     } else {
         Api::connect(http, &path, args.key)

@@ -1,3 +1,4 @@
+import { MetricsPanel } from "./MetricsPanel";
 import { useState } from "react";
 import {
   ArrowUpRight,
@@ -142,7 +143,11 @@ export function DeviceList({
                 !here && <time>{when(d.seen)}</time>
               ) : (
                 <footer>
-                  <span>最近使用 {when(d.seen)}</span>
+                  <span>
+                    {d.probe_at && d.probe_at + 45 > Date.now() / 1000
+                      ? "● 探针在线"
+                      : `最近使用 ${when(d.seen)}`}
+                  </span>
                   {me.owner && (
                     <button
                       aria-label={`编辑设备 ${d.label}`}
@@ -173,6 +178,7 @@ export function DeviceList({
           }}
         />
       )}
+      {!compact && <MetricsPanel me={me} />}
     </>
   );
 }

@@ -74,14 +74,14 @@ pub fn open(root: &Path, init: bool, serve_lock_held: bool) -> anyhow::Result<Co
     )?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let version = tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?;
-    let _migration_guard = if version < 3 && !serve_lock_held {
+    let _migration_guard = if version < 4 && !serve_lock_held {
         Some(super::admin::server_lock(root)?)
     } else {
         None
     };
     match version {
         0 if init => tx.execute_batch(include_str!("schema.sql"))?,
-        1..=3 => {}
+        1..=4 => {}
         _ => anyhow::bail!("Unsupported database version"),
     }
     if version < 2 {
@@ -95,6 +95,9 @@ pub fn open(root: &Path, init: bool, serve_lock_held: bool) -> anyhow::Result<Co
             !tx.prepare("PRAGMA foreign_key_check")?.exists([])?,
             "Migration would leave invalid foreign keys"
         );
+    }
+    if version < 4 {
+        tx.execute_batch(include_str!("drive.sql"))?;
     }
     tx.commit()?;
     conn.pragma_update(None, "foreign_keys", true)?;

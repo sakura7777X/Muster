@@ -31,15 +31,16 @@ pub async fn overview(State(app): State<App>, h: HeaderMap) -> Data {
             Ok(json!({"id":id,"kind":r.get::<_,String>(1)?,"title":r.get::<_,String>(2)?,"creator":r.get::<_,Option<String>>(3)?,
                 "unread":r.get::<_,i64>(4)?,"latest":r.get::<_,Option<i64>>(5)?,"members":participants}))
         })?;
+        let probes=app.probes.lock().map_err(|_|INTERNAL)?;
         let devices=rows(db,"SELECT id,d.member,coalesce(nullif(display_name,''),label),kind,seen,version,label,note,icon FROM devices d JOIN roster r ON r.member=d.member WHERE r.viewer=? AND active=1 ORDER BY seen DESC,id",params![me.name], |r|{
             Ok(json!({"id":r.get::<_,i64>(0)?,"member":r.get::<_,String>(1)?,"label":r.get::<_,String>(2)?,
                 "kind":r.get::<_,String>(3)?,"seen":r.get::<_,i64>(4)?,"version":r.get::<_,String>(5)?,
-                "enrolled_label":r.get::<_,String>(6)?,"note":r.get::<_,String>(7)?,"icon":r.get::<_,String>(8)?}))
+                "enrolled_label":r.get::<_,String>(6)?,"note":r.get::<_,String>(7)?,"icon":r.get::<_,String>(8)?,"probe_at":super::live::presence(&probes,r.get(0)?)}))
         })?;
         let pending:i64=db.query_row("SELECT count(*) FROM messages m JOIN participants p ON p.space=m.space AND p.member=m.assignee
             WHERE assignee=? AND status IN ('open','claimed')",[&me.name],|r|r.get(0))?;
         let storage=if me.owner{
-            let used:i64=db.query_row("SELECT coalesce(sum(size),0) FROM files",[],|r|r.get(0))?;
+            let used:i64=db.query_row("SELECT used+reserved FROM disk_usage",[],|r|r.get(0))?;
             Some(json!({"used":used,"quota":app.quota}))
         }else{None};
         let recovery:Option<i64>=db.query_row("SELECT value FROM metadata WHERE key='restored'",[],|r|r.get(0)).optional()?;

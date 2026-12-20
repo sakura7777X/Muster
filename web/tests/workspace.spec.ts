@@ -226,6 +226,22 @@ for (const prefix of ["", "/muster"]) {
       await button("保存资料").click();
       await expect(page.getByRole("heading",{name:"Lab workstation"})).toBeVisible();
       await expect(page.getByText("Isolated lab")).toBeVisible();
+      await button("文件库").click();
+      const drive=page.getByRole("region",{name:"空间网盘"});
+      await drive.getByRole("button",{name:"新目录"}).click();
+      await page.getByLabel("目录名").fill("Evidence");
+      await button("创建目录").click();
+      await drive.locator("article").filter({hasText:"Evidence"}).getByRole("button",{name:"打开"}).click();
+      await drive.locator('input[type=file]').first().setInputFiles({name:"result.txt",mimeType:"text/plain",buffer:Buffer.from("release evidence")});
+      await button("开始 / 继续").click();
+      await expect(drive.getByLabel("下载 result.txt")).toBeVisible();
+      await drive.getByRole("button",{name:"预览",exact:true}).click();
+      await expect(drive.locator("pre")).toHaveText("release evidence");
+      await drive.getByRole("button",{name:"关闭预览"}).click();
+      await page.setViewportSize({width:360,height:780});
+      expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+      await page.setViewportSize({width:1380,height:860});
+      await button("收件箱").click();
       await page.locator(".spaces button").filter({hasText:"@Lin"}).click();
       await page.getByLabel("发到 @Lin").fill("inline message");
       await button("发送消息").click();
@@ -258,6 +274,18 @@ for (const prefix of ["", "/muster"]) {
       await expect(page.getByRole("button",{name:"新建项目"})).toHaveCount(0);
       await expect(button("消息查阅")).toHaveCount(0);
       await expect(page.getByText("inline message")).toHaveCount(0);
+      const reader=page.waitForEvent("websocket",ws=>ws.url().endsWith("/api/v1/ws"));
+      await page.reload();
+      const ws=await reader;
+      const traffic:string[]=[];
+      ws.on("framereceived",f=>traffic.push(String(f.payload)));
+      await expect(page.locator(".spaces")).toContainText("@Lin");
+      cli("Lin",["send","--to","Mira","--text","private event"]);
+      await page.waitForTimeout(350);
+      expect(traffic).not.toContain("workspace");
+      cli("Lin",["send","--to","Guest","--text","live box delivery"]);
+      await expect.poll(()=>traffic.includes("workspace"),{timeout:4000}).toBeTruthy();
+      await expect(page.getByText("live box delivery",{exact:true})).toBeVisible({timeout:5000});
       expect(errors).toEqual([]);
     } finally {
       if (child.exitCode === null) {

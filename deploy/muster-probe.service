@@ -1,0 +1,15 @@
+[Unit]
+Description=Muster optional local resource probe
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/muster daemon
+Environment=MUSTER_HOME=%h/.muster
+Restart=on-failure
+RestartSec=15
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

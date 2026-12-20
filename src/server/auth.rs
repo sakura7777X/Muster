@@ -30,18 +30,22 @@ pub struct Actor {
 }
 
 pub fn actor(db: &Connection, h: &HeaderMap) -> Result<Actor> {
-    resolve(db, h, false)
+    resolve(db, h, false, true)
+}
+
+pub(super) fn passive_actor(db: &Connection, h: &HeaderMap) -> Result<Actor> {
+    resolve(db, h, false, false)
 }
 
 pub(super) fn bound_browser(db: &Connection, h: &HeaderMap) -> Result<Actor> {
-    let me = resolve(db, h, true)?;
+    let me = resolve(db, h, true, true)?;
     if !me.browser {
         return Err(AUTH);
     }
     Ok(me)
 }
 
-fn resolve(db: &Connection, h: &HeaderMap, allow_locked: bool) -> Result<Actor> {
+fn resolve(db: &Connection, h: &HeaderMap, allow_locked: bool, touch: bool) -> Result<Actor> {
     let (token, kind) = if let Some(bearer) = h.get(header::AUTHORIZATION) {
         (
             bearer.to_str().ok().and_then(|s| s.strip_prefix("Bearer ")),
@@ -70,14 +74,16 @@ fn resolve(db: &Connection, h: &HeaderMap, allow_locked: bool) -> Result<Actor> 
     if kind == "web" && locked && !allow_locked {
         return Err(Error(axum::http::StatusCode::LOCKED, "pin_required"));
     }
-    db.execute(
-        "UPDATE sessions SET seen=unixepoch() WHERE hash=? AND seen<unixepoch()-10",
-        [&hash],
-    )?;
-    db.execute(
-        "UPDATE devices SET seen=unixepoch() WHERE id=? AND seen<unixepoch()-10",
-        [device],
-    )?;
+    if touch {
+        db.execute(
+            "UPDATE sessions SET seen=unixepoch() WHERE hash=? AND seen<unixepoch()-10",
+            [&hash],
+        )?;
+        db.execute(
+            "UPDATE devices SET seen=unixepoch() WHERE id=? AND seen<unixepoch()-10",
+            [device],
+        )?;
+    }
     Ok(Actor {
         name,
         device,
@@ -320,7 +326,7 @@ pub(super) fn cookie(token: &str, app: &App) -> Response {
 pub async fn logout(State(app): State<App>, h: HeaderMap) -> Result<Response> {
     app.db
         .run(move |db| {
-            let me = resolve(db, &h, true)?;
+            let me = resolve(db, &h, true, false)?;
             db.execute("DELETE FROM sessions WHERE hash=?", [me.hash])?;
             db.execute(
                 "UPDATE devices SET active=0 WHERE id=? AND kind='web'",

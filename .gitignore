@@ -10,3 +10,5 @@ identity.json
 instance.lock
 objects/
 .env*
+*.pk8
+/release-keys/

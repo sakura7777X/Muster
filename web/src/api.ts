@@ -13,6 +13,7 @@ export type Space = {
 export type Me = {
   name: string;
   owner: boolean;
+  role: string;
   can_project: boolean;
   project_members: string[];
   desktop: boolean;
@@ -21,6 +22,7 @@ export type Me = {
     id: number;
     label: string;
     enrolled_label: string;
+    probe_at?: number | null;
     note: string;
     icon: string;
     member: string;
@@ -70,6 +72,8 @@ export type Page = {
 };
 
 const errors: Record<string, string> = {
+  chat_readonly:"会话归档为只读；请在原消息中管理附件",
+  directory_not_empty:"目录中还有文件或未完成的传输，请先移走它们",
   binding_denied: "PIN 或密钥不正确，或密钥已失效。请检查后重试。",
   pin_not_set: "请先在服务器为这个成员设置网页 PIN。",
   invalid_input: "请检查填写内容和附件名称",

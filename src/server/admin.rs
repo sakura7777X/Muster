@@ -51,6 +51,7 @@ fn new_box(db: &Connection, name: &str, manager: &str) -> Result<()> {
 }
 
 fn revoke_member(db: &Connection, member: &str) -> Result<()> {
+    db.execute("UPDATE metric_grants SET status='revoked' WHERE requester=?1 OR device IN(SELECT id FROM devices WHERE member=?1)",[member])?;
     db.execute("UPDATE devices SET active=0 WHERE member=?", [member])?;
     db.execute(
         "DELETE FROM sessions WHERE device IN (SELECT id FROM devices WHERE member=?)",
@@ -367,6 +368,13 @@ fn copy_snapshot(from: &Path, to: &Path, restore: bool) -> Result<()> {
             "Expected a verified Muster backup"
         );
     }
+    let _backup_guard = if restore {
+        None
+    } else {
+        let guard = super::drive::backup_guard(from)?;
+        guard.lock_shared()?;
+        Some(guard)
+    };
     source.backup(
         rusqlite::MAIN_DB,
         staging.path().join("muster.sqlite"),
@@ -378,13 +386,18 @@ fn copy_snapshot(from: &Path, to: &Path, restore: bool) -> Result<()> {
         tx.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))? == "ok",
         "Invalid snapshot"
     );
-    for (object, size, hash) in rows(&tx, "SELECT object,size,sha256 FROM files", [], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, i64>(1)? as u64,
-            r.get::<_, String>(2)?,
-        ))
-    })? {
+    for (object, size, hash) in rows(
+        &tx,
+        "SELECT object,size,sha256 FROM files UNION SELECT object,size,sha FROM drive_nodes WHERE object IS NOT NULL",
+        [],
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)? as u64,
+                r.get::<_, String>(2)?,
+            ))
+        },
+    )? {
         Uuid::parse_str(&object)?;
         let dest = out.join(&object);
         ensure!(
@@ -397,6 +410,9 @@ fn copy_snapshot(from: &Path, to: &Path, restore: bool) -> Result<()> {
         );
     }
     tx.execute_batch("DELETE FROM sessions; DELETE FROM invitations; DELETE FROM browser_keys; DELETE FROM login_limits;")?;
+    tx.execute_batch(
+        "DELETE FROM drive_uploads; DELETE FROM drive_garbage; DELETE FROM metric_grants;",
+    )?;
     if restore {
         tx.execute_batch(
             "DELETE FROM metadata WHERE key='backup_only';

@@ -8,10 +8,31 @@ use sha2::{Digest, Sha256};
 use url::Url;
 
 mod enrollment;
+pub mod policy;
+pub mod release;
 pub use enrollment::enroll_device;
 
 pub const MAX_FILE: u64 = 100 * 1024 * 1024;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const DRIVE_CHUNK: usize = 4 * 1024 * 1024;
+
+pub fn safe_component(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_uppercase();
+    !name.is_empty()
+        && name.len() <= 240
+        && !name.ends_with(['.', ' '])
+        && !name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|'])
+        && !name.chars().any(char::is_control)
+        && !matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        && !((stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.len() == 4
+            && stem.as_bytes()[3].is_ascii_digit())
+}
 
 /// Canonical external URL without a trailing slash, also bound to device logins.
 pub fn site_url(input: &str) -> Result<String> {
@@ -70,7 +91,10 @@ pub fn digest(data: impl AsRef<[u8]>) -> String {
 }
 
 pub fn file_digest(path: &Path) -> std::io::Result<String> {
-    let mut source = fs::File::open(path)?;
+    reader_digest(fs::File::open(path)?)
+}
+
+pub fn reader_digest(mut source: impl Read) -> std::io::Result<String> {
     let mut bytes = [0; 65536];
     let mut sha = Sha256::new();
     loop {

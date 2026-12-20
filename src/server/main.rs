@@ -2,7 +2,9 @@ mod admin;
 mod auth;
 mod browser;
 mod db;
+mod drive;
 mod feed;
+mod live;
 mod post;
 
 use std::{
@@ -17,7 +19,7 @@ use axum::{
     http::{HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Redirect, Response},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use clap::{Parser, Subcommand, ValueEnum};
 use db::Db;
@@ -149,6 +151,9 @@ struct App {
     reserved: Arc<AtomicU64>,
     quota: u64,
     proxy_client_ip: bool,
+    events: tokio::sync::broadcast::Sender<live::Change>,
+    sockets: Arc<Semaphore>,
+    probes: Arc<Mutex<live::Probes>>,
 }
 
 async fn protect(State(app): State<App>, req: Request, next: Next) -> Response {
@@ -172,8 +177,9 @@ async fn protect(State(app): State<App>, req: Request, next: Next) -> Response {
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
-    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
-        "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"));
+    let socket_origin = app.origin.replacen("http", "ws", 1);
+    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_str(&format!(
+        "default-src 'self'; connect-src 'self' {socket_origin}; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")).expect("validated origin"));
     headers.insert(
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
@@ -233,7 +239,11 @@ async fn main() -> Result<()> {
         reserved: Default::default(),
         quota: storage_mib.saturating_mul(1024 * 1024),
         proxy_client_ip,
+        events: tokio::sync::broadcast::channel(128).0,
+        sockets: Arc::new(Semaphore::new(128)),
+        probes: Default::default(),
     };
+    tokio::spawn(drive::janitor(app.clone()));
     let api = Router::new()
         .route("/health", get(async || Json(json!({"version":VERSION}))))
         .route("/enroll", post(auth::enroll))
@@ -248,14 +258,31 @@ async fn main() -> Result<()> {
         .route("/web/revoke", post(browser::revoke))
         .route("/logout", post(auth::logout))
         .route("/me", get(feed::overview))
+        .route("/ws", get(live::socket))
+        .route("/probe", post(live::report))
+        .route("/devices/{id}/metrics", get(live::metrics))
+        .route(
+            "/metrics/grants",
+            get(live::grants).post(live::request_grant),
+        )
+        .route("/metrics/grants/{id}/{op}", post(live::decide))
         .route("/devices/{id}/profile", post(feed::profile))
         .route("/messages", get(feed::messages))
         .route("/projects", post(feed::project))
         .route("/read", post(feed::read))
         .route("/uploads/check", post(post::check))
+        .route("/drive", get(drive::list))
+        .route("/drive/mkdir", post(drive::mkdir))
+        .route("/drive/uploads", post(drive::start))
+        .route("/drive/uploads/{id}/finish", post(drive::finish))
+        .route("/drive/uploads/{id}/cancel", post(drive::abort))
+        .route("/drive/nodes/{id}", get(drive::download))
+        .route("/drive/nodes/{id}/move", post(drive::relocate))
+        .route("/drive/nodes/{id}/{op}", post(drive::change))
         .route("/files/{id}", get(post::download))
         .route("/files/{id}/{operation}", post(post::visibility))
         .layer(DefaultBodyLimit::max(65536))
+        .route("/drive/uploads/{id}", put(drive::part))
         .route(
             "/post",
             post(post::publish).layer(DefaultBodyLimit::max(MAX_FILE as usize + 65536)),
