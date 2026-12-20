@@ -12,6 +12,14 @@ export function ConversationLog({
   const surface = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   useLayoutEffect(() => {
+    const el = surface.current!;
+    const observer = new ResizeObserver(() => {
+      if (follow.current) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  useLayoutEffect(() => {
     if (follow.current && surface.current)
       surface.current.scrollTop = surface.current.scrollHeight;
   }, [latest]);

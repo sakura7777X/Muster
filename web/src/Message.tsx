@@ -20,6 +20,8 @@ export function Avatar({ name }: { name: string }) {
 
 type Props = {
   message: Message;
+  previous?: Message;
+  inbox: boolean;
   me: Me;
   archive: boolean;
   space?: Space;
@@ -30,6 +32,8 @@ type Props = {
 };
 export function Card({
   message: m,
+  previous,
+  inbox,
   me,
   archive,
   space,
@@ -46,21 +50,44 @@ export function Card({
     here = t?.device === me.device;
   const reply = (action?: Draft["action"]) =>
     compose({ kind: "post", reply: m, action });
+  const joined =
+    previous &&
+    previous.sender_id === m.sender_id &&
+    previous.unread === m.unread &&
+    m.created - previous.created < 300 &&
+    new Date(m.created * 1000).toDateString() ===
+      new Date(previous.created * 1000).toDateString() &&
+    !m.reply &&
+    !m.file &&
+    !m.task &&
+    !previous.reply &&
+    !previous.file &&
+    !previous.task;
+  const timestamp = when(m.created);
   return (
-    <article className={`card ${m.unread ? "unread" : ""}`}>
+    <article
+      className={`card ${m.unread ? "unread" : ""} ${joined ? "joined" : ""}`}
+      aria-label={joined ? `${m.sender_id} · ${timestamp}` : undefined}
+    >
       <header>
-        <Avatar name={m.sender_id} />
-        <div className="byline">
-          <b>{m.sender_id}</b>
-          <span>
-            {space?.kind === "dm" && !author
-              ? "私信"
-              : space
-                ? title(space, me)
-                : m.title}
-          </span>
-        </div>
-        <time>{when(m.created)}</time>
+        {!joined && (
+          <>
+            <Avatar name={m.sender_id} />
+            <div className="byline">
+              <b>{m.sender_id}</b>
+              <span>
+                {space?.kind === "dm" && !author
+                  ? "私信"
+                  : space
+                    ? title(space, me)
+                    : m.title}
+              </span>
+            </div>
+          </>
+        )}
+        <time title={timestamp} dateTime={new Date(m.created * 1000).toISOString()}>
+          {!joined && <span>{timestamp.slice(0, -5)}</span>}{timestamp.slice(-5)}
+        </time>
       </header>
       {m.reply && (
         <button className="quote" onClick={() => thread(m.reply!)}>
@@ -78,7 +105,7 @@ export function Card({
               网盘文件 · {m.text.slice(m.text.indexOf("\n") + 1)}
             </a>
           ) : (
-            <MessageBody text={m.text} />
+            <MessageBody text={m.text.trimEnd()} />
           )}
         </>
       )}
@@ -206,9 +233,9 @@ export function Card({
                 读至此处
               </button>
             )}
-            <button onClick={() => reply()}>
+            <button onClick={() => reply()} aria-label="回复" title="回复">
               <Reply />
-              回复
+              {!inbox && "回复"}
             </button>
           </>
         )}

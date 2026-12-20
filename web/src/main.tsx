@@ -59,6 +59,7 @@ import { ConversationLog } from "./Conversation";
 import { Drive } from "./Drive";
 import { useWorkspaceEvents } from "./live";
 import "./style.css";
+import "./inbox.css";
 
 const nav = {
   home: ["工作台", LayoutDashboard],
@@ -373,21 +374,25 @@ function App() {
         ["sent", "我发出的"],
       ];
   const messages = page?.items.slice(0, home ? 6 : undefined) ?? [];
-  const cards = (conversation ? messages.reverse() : messages).map((m) => (
-    <Card
-      key={m.id}
-      message={m}
-      me={me}
-      archive={archive}
-      space={me.spaces.find((s) => s.id === m.space_id)}
-      busy={busy}
-      compose={setModal}
-      act={act}
-      thread={(id) =>
-        go({ section: archive ? "archive" : "inbox", thread: id })
-      }
-    />
-  ));
+  const cards = (conversation ? messages.reverse() : messages).map(
+    (m, i, list) => (
+      <Card
+        key={m.id}
+        message={m}
+        me={me}
+        archive={archive}
+        inbox={section === "inbox"}
+        previous={conversation ? list[i - 1] : undefined}
+        space={me.spaces.find((s) => s.id === m.space_id)}
+        busy={busy}
+        compose={setModal}
+        act={act}
+        thread={(id) =>
+          go({ section: archive ? "archive" : "inbox", thread: id })
+        }
+      />
+    ),
+  );
   const spaces = (
     <div className="spaces">
       <div className="between">
@@ -530,27 +535,39 @@ function App() {
             </div>
           )}
         </header>
-        <div className="workspace">
+        <div
+          className={`workspace ${section === "inbox" ? "inbox-workspace" : ""}`}
+        >
           {!devices && (
             <div className="between page-head">
               <div>
-                <h1>{nav[section][0]}</h1>
-                <p>
-                  {home
-                    ? new Date().toLocaleDateString("zh-CN", {
-                        year: "numeric",
-                        month: "long",
-                        day: "numeric",
-                        weekday: "long",
-                      })
-                    : archive
-                      ? "只读 · 不改变已读状态，不展示附件或私人文件"
-                      : current
-                        ? title(current, me)
-                        : isFiles
-                          ? "会话附件与个人文件"
-                          : "消息、回复与待办"}
-                </p>
+                <h1>
+                  {nav[section][0]}
+                  {section === "inbox" && current && (
+                    <>
+                      <ChevronRight />
+                      <span>{title(current, me)}</span>
+                    </>
+                  )}
+                </h1>
+                {section !== "inbox" && (
+                  <p>
+                    {home
+                      ? new Date().toLocaleDateString("zh-CN", {
+                          year: "numeric",
+                          month: "long",
+                          day: "numeric",
+                          weekday: "long",
+                        })
+                      : archive
+                        ? "只读 · 不改变已读状态，不展示附件或私人文件"
+                        : current
+                          ? title(current, me)
+                          : isFiles
+                            ? "会话附件与个人文件"
+                            : "消息、回复与待办"}
+                  </p>
+                )}
               </div>
               {isFiles && (
                 <button
@@ -624,7 +641,7 @@ function App() {
                     </button>
                   </div>
                 ) : (
-                  <>
+                  <div className={section === "inbox" ? "inbox-tools" : ""}>
                     <div className="filters">
                       {!archive && (
                         <select
@@ -710,6 +727,7 @@ function App() {
                           {tabs.map(([v, t]) => (
                             <button
                               key={v}
+                              aria-pressed={v === (view ?? "")}
                               className={v === (view ?? "") ? "active" : ""}
                               onClick={() => filter({ view: v })}
                             >
@@ -728,7 +746,7 @@ function App() {
                         回到最新
                       </button>
                     )}
-                  </>
+                  </div>
                 )}
                 {!page && !error && <p>正在读取…</p>}
                 {page && !page.items.length && !error && (
@@ -754,7 +772,7 @@ function App() {
                               : "暂时没有消息"}
                     </h3>
                     {home && <p>给伙伴留言，或把文件留给另一台设备。</p>}
-                    {!archive && !loc.q && (
+                    {!archive && !loc.q && !inline && (
                       <button className="ghost" onClick={compose}>
                         {isFiles ? "上传文件" : "写一条消息"}
                         <ArrowUpRight />
@@ -767,12 +785,20 @@ function App() {
                     key={current.id}
                     latest={page?.items[0]?.id ?? 0}
                   >
+                    {page?.before && (
+                      <button
+                        className="more ghost"
+                        onClick={() => go({ ...loc, before: page.before! })}
+                      >
+                        更早的记录
+                      </button>
+                    )}
                     {cards}
                   </ConversationLog>
                 ) : (
                   cards
                 )}
-                {page?.before && !home && (
+                {page?.before && !home && !conversation && (
                   <button
                     className="more ghost"
                     onClick={() => go({ ...loc, before: page.before! })}

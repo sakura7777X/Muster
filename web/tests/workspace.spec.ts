@@ -317,6 +317,28 @@ for (const prefix of ["", "/muster"]) {
       await page.setViewportSize({width:1380,height:860});
       await button("收件箱").click();
       await page.locator(".spaces button").filter({hasText:"@Lin"}).click();
+      const editor=page.getByLabel("发到 @Lin");
+      const log=page.locator(".conversation-log");
+      const short=async (text:string)=>{
+        await editor.fill(text+"\n\n\n\n");
+        await editor.press("Control+Enter");
+        await expect(log.getByText(text,{exact:true})).toBeVisible();
+      };
+      await short("收到，今晚交接。");
+      await short("我会再核对一遍附件。");
+      const joined=log.locator("article").last();
+      await expect(joined).toHaveClass(/joined/);
+      expect((await joined.boundingBox())!.height).toBeLessThan(52);
+      expect((await log.locator("article").nth(-2).boundingBox())!.height).toBeLessThan(90);
+      await expect(joined.getByRole("button",{name:"回复"})).toBeVisible();
+      await page.screenshot({path:info.outputPath("inbox.png")});
+      await page.setViewportSize({width:360,height:780});
+      await theme.click();
+      await expect(editor).toBeInViewport();
+      expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+      await page.screenshot({path:info.outputPath("inbox-mobile.png")});
+      await theme.click();
+      await page.setViewportSize({width:1380,height:860});
       await page.getByLabel("发到 @Lin").fill("inline message");
       await button("发送消息").click();
       await expect(page.getByText("inline message",{exact:true})).toBeVisible();

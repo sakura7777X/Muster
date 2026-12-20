@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { ArrowUpRight, ListTodo, Paperclip, X } from "lucide-react";
 import {
   bytes,
@@ -34,6 +34,17 @@ export function SpaceComposer({
   const picker = useRef<HTMLInputElement>(null);
   const key = useRef(crypto.randomUUID());
   const form = useRef<HTMLFormElement>(null);
+  const editor = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const el = editor.current!;
+    const resize = () => {
+      el.style.height = "auto";
+      el.style.height = `${el.scrollHeight}px`;
+    };
+    resize();
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, [text]);
   const ready =
     !busy &&
     (!!text.trim() || files.length > 0) &&
@@ -64,7 +75,11 @@ export function SpaceComposer({
         setError("");
         try {
           await publishBatch(
-            { space: space.id, text, assign: task ? assign : undefined },
+            {
+              space: space.id,
+              text: text.trimEnd(),
+              assign: task ? assign : undefined,
+            },
             files,
             key.current,
             progress.current,
@@ -96,21 +111,15 @@ export function SpaceComposer({
           }
         />
       )}
-      <div className="between">
-        <label htmlFor="space-message">发到 {title(space, me)}</label>
-        <small>
-          {started
-            ? `已确认 ${confirmed}/${Math.max(1, files.length)}`
-            : "Ctrl / ⌘ + Enter"}
-        </small>
-      </div>
       <textarea
+        aria-label={`发到 ${title(space, me)}`}
+        ref={editor}
         id="space-message"
-        rows={2}
+        rows={1}
         maxLength={4000}
         value={text}
         disabled={started}
-        placeholder="写消息，或粘贴截图…"
+        placeholder={`发到 ${title(space, me)}，也可以粘贴截图…`}
         onChange={(e) => {
           setText(e.target.value);
           key.current = crypto.randomUUID();
@@ -207,6 +216,13 @@ export function SpaceComposer({
             </button>
           )}
         </div>
+        <small className="send-hint">
+          {started
+            ? `已确认 ${confirmed}/${Math.max(1, files.length)}`
+            : /Mac|iPhone|iPad/.test(navigator.platform)
+              ? "⌘ Enter"
+              : "Ctrl + Enter"}
+        </small>
         <button className="primary" disabled={!ready}>
           {busy
             ? "发送中…"
