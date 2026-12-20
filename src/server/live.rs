@@ -1,8 +1,8 @@
 use super::{
     App,
-    auth::{Actor, actor},
+    access::{rights, usable_grant},
+    auth::actor,
     db::*,
-    feed::key,
 };
 use axum::{
     Json,
@@ -15,7 +15,7 @@ use axum::{
 };
 use muster::telemetry::{Metrics, Sampler};
 use rusqlite::{Connection, params};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::json;
 use std::{
     collections::{HashMap, VecDeque},
@@ -41,10 +41,13 @@ pub struct Sample {
 pub struct Probe {
     last: Option<Sample>,
     history: VecDeque<Sample>,
-    pong: u64,
+    pub pong: u64,
 }
 impl Probe {
-    fn record(&mut self, at: u64, value: Metrics) {
+    pub fn newest(&self) -> Option<u64> {
+        self.last.as_ref().map(|s| s.at)
+    }
+    pub fn record(&mut self, at: u64, value: Metrics) {
         let s = Sample { at, value };
         if self.history.back().is_some_and(|v| v.at / 60 == at / 60) {
             self.history.pop_back();
@@ -58,7 +61,7 @@ impl Probe {
     }
 }
 pub type Probes = HashMap<i64, Probe>;
-fn now() -> u64 {
+pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -107,24 +110,47 @@ pub async fn sample_host(app: App) {
 // One roster-scoped snapshot for the entire board. The detailed 24h histories
 // are served separately, only when the user actually opens a machine.
 pub async fn fleet(State(app): State<App>, h: HeaderMap) -> Data {
-    app.db.run(move|db|{
-        let me=super::auth::passive_actor(db,&h)?;
-        let at=now();
-        let map=app.probes.lock().map_err(|_|INTERNAL)?;
-        let snapshot=|id:i64,allowed:bool|{
-            let p=map.get(&id);
-            let last=p.and_then(|p|p.last.as_ref()).filter(|s|allowed && s.at+86400>at);
-            json!({"id":id,"connected":p.is_some_and(|p|p.pong+45>at),
-                "readable":allowed,"last":last})
-        };
-        let items=rows(db,"SELECT d.id, d.member=?1 OR ?2 OR EXISTS(
-            SELECT 1 FROM metric_grants g WHERE g.device=d.id AND g.requester=?1
-            AND g.status='approved' AND g.expires>unixepoch())
-            FROM devices d JOIN roster r ON d.member=r.member WHERE r.viewer=?1 AND d.active=1",
-            params![me.name,me.owner],|r|Ok(snapshot(r.get(0)?,r.get(1)?)))?;
-        let host=me.owner.then(||json!({"label":app.host_label,"city":app.host_city,"sample":snapshot(HOST,true)}));
-        Ok(Json(json!({"at":at,"host":host,"items":items})))
-    }).await
+    app.db
+        .clone()
+        .run(move |db| {
+            let me = super::auth::passive_actor(db, &h)?;
+            let at = now();
+            let map = app.probes.lock().map_err(|_| INTERNAL)?;
+            let hub = app.hub();
+            let snapshot = |id: i64, allowed: bool| {
+                let p = map.get(&id);
+                let last = p
+                    .and_then(|p| p.last.as_ref())
+                    .filter(|s| allowed && s.at + 86400 > at);
+                json!({"id":id,"connected":p.is_some_and(|p|p.pong+45>at),"readable":allowed,"last":last})
+            };
+            let mut items = vec![];
+            for (id, kind) in rows(
+                db,
+                "SELECT d.id,d.kind FROM devices d JOIN roster r ON d.member=r.member WHERE r.viewer=? AND d.active=1",
+                [&me.name],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+            )? {
+                let rights = if kind == "cli" {
+                    rights(db, &me.name, id)?
+                } else {
+                    Default::default()
+                };
+                let readable = rights.view
+                    || usable_grant(db, &me.name, me.device, id, "view")?.is_some();
+                let mut item = snapshot(id, readable);
+                // The switches a machine reports are for those who may ask it for something.
+                item["linked"] = json!(hub.state(id).is_some());
+                item["state"] = hub.state(id).cloned().unwrap_or_default();
+                item["rights"] = json!(rights);
+                items.push(item);
+            }
+            let host = me.owner.then(
+                || json!({"label":app.host_label,"city":app.host_city,"sample":snapshot(HOST,true)}),
+            );
+            Ok(Json(json!({"at":at,"host":host,"items":items})))
+        })
+        .await
 }
 pub async fn socket(
     State(app): State<App>,
@@ -236,65 +262,12 @@ pub async fn metrics(State(app): State<App>, h: HeaderMap, Path(id): Path<i64>) 
             if !me.owner{return Err(MISSING);}
         } else {
             if !visible(db,&me.name,id)?{return Err(MISSING);}
-            let allowed:bool=db.query_row("SELECT d.member=?1 OR ?3 OR EXISTS(SELECT 1 FROM metric_grants WHERE device=?2 AND requester=?1 AND status='approved' AND expires>unixepoch()) FROM devices d WHERE id=?2",params![me.name,id,me.owner],|r|r.get(0))?;
+            let allowed = rights(db, &me.name, id).is_ok_and(|r| r.view)
+                || usable_grant(db, &me.name, me.device, id, "view")?.is_some();
             if !allowed{return Err(MISSING);}
         }
         let map=app.probes.lock().map_err(|_|INTERNAL)?;
         let p=map.get(&id).filter(|p|p.last.as_ref().is_some_and(|s|s.at+86400>now()));
         Ok(Json(json!({"last":p.and_then(|p|p.last.as_ref()),"history":p.map(|p|p.history.iter().filter(|s|s.at+86400>now()).collect::<Vec<_>>()).unwrap_or_default()})))
     }).await
-}
-#[derive(Serialize, Deserialize)]
-pub struct RequestGrant {
-    device: i64,
-    reason: String,
-    minutes: u32,
-}
-pub async fn request_grant(
-    State(app): State<App>,
-    h: HeaderMap,
-    Json(q): Json<RequestGrant>,
-) -> Data {
-    if q.reason.trim().is_empty() || q.reason.len() > 500 || !(1..=1440).contains(&q.minutes) {
-        return Err(BAD);
-    }
-    let device = q.device;
-    let v=app.db.run(move|db|{
-        let me=actor(db,&h)?;
-        if matches!(me.role.as_str(),"restricted"|"dropzone")||!visible(db,&me.name,q.device)?{return Err(MISSING);}
-        // Do not disclose a requester to a target whose own roster excludes it.
-        db.query_row("SELECT 1 FROM devices d JOIN roster r ON d.member=r.viewer WHERE d.id=? AND r.member=? AND d.member<>r.member",params![q.device,me.name],|_|Ok(()))?;
-        let result=once(db,&me.name,key(&h)?,("metrics",&q),||{
-            if db.query_row("SELECT count(*) FROM metric_grants WHERE requester=? AND status='pending' AND expires>unixepoch()",[&me.name],|r|r.get::<_,i64>(0))?>=12{return Err(BUSY);}
-            db.execute("INSERT INTO metric_grants(requester,device,reason,expires) VALUES(?,?,?,unixepoch()+?)",params![me.name,q.device,q.reason,q.minutes*60])?;
-            let id=db.last_insert_rowid();audit(db,&me.name,"request_metrics",id)?;Ok(json!({"id":id}))
-        })?;Ok(Json(result))
-    }).await?;
-    let _ = app.events.send(Change::Device(device));
-    Ok(v)
-}
-pub async fn grants(State(app): State<App>, h: HeaderMap) -> Data {
-    app.db.run(move|db|{let me=actor(db,&h)?;
-        let items=rows(db,"SELECT g.id,g.requester,g.device,g.reason,g.status,g.expires,d.member FROM metric_grants g JOIN devices d ON d.id=g.device JOIN roster r ON r.viewer=?1 AND r.member=CASE WHEN g.requester=?1 THEN d.member ELSE g.requester END WHERE (g.requester=?1 OR d.member=?1) AND d.active=1 AND g.expires>unixepoch() ORDER BY g.id DESC LIMIT 100",[me.name],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"requester":r.get::<_,String>(1)?,"device":r.get::<_,i64>(2)?,"reason":r.get::<_,String>(3)?,"status":r.get::<_,String>(4)?,"expires":r.get::<_,i64>(5)?,"target":r.get::<_,String>(6)?})))?;
-        Ok(Json(json!({"items":items})))
-    }).await
-}
-pub async fn decide(
-    State(app): State<App>,
-    h: HeaderMap,
-    Path((id, op)): Path<(i64, String)>,
-) -> Data {
-    let status = match op.as_str() {
-        "approve" => "approved",
-        "deny" => "denied",
-        "revoke" => "revoked",
-        _ => return Err(BAD),
-    };
-    let device=app.db.run(move|db|{
-        let Actor{name,..}=actor(db,&h)?;
-        let device=db.query_row("SELECT d.id FROM devices d JOIN metric_grants g ON d.id=g.device JOIN roster r ON r.viewer=d.member AND r.member=g.requester WHERE g.id=? AND d.member=? AND d.active=1 AND g.expires>unixepoch() AND (g.status='pending' OR (g.status='approved' AND ?='revoked'))",params![id,name,status],|r|r.get::<_,i64>(0))?;
-        db.execute("UPDATE metric_grants SET status=? WHERE id=?",params![status,id])?;audit(db,&name,status,id)?;Ok(device)
-    }).await?;
-    let _ = app.events.send(Change::Device(device));
-    Ok(Json(json!({"id":id,"status":status})))
 }

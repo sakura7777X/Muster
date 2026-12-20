@@ -1,3 +1,4 @@
+mod access;
 mod admin;
 mod auth;
 mod avatar;
@@ -6,7 +7,10 @@ mod db;
 mod drive;
 mod feed;
 mod live;
+mod manage;
 mod post;
+mod remote;
+mod updates;
 
 use std::{
     path::PathBuf,
@@ -97,6 +101,24 @@ enum Command {
         member: String,
     },
     Audit,
+    /// Close every session, invitation and approval; everyone signs in again.
+    PanicReset {
+        #[arg(long, required = true)]
+        confirmed: bool,
+    },
+    /// Host a signed bundle made by `muster-release publish` for enrolled machines.
+    Release {
+        bundle: PathBuf,
+    },
+    Releases,
+    /// Point machines at a hosted release: everyone, one role, or one device.
+    Rollout {
+        sequence: i64,
+        #[arg(long, value_parser = ["owner", "chief", "agent", "restricted", "dropzone"])]
+        role: Option<String>,
+        #[arg(long)]
+        device: Option<i64>,
+    },
     /// Create a verified snapshot in a new directory.
     Backup {
         destination: PathBuf,
@@ -115,7 +137,7 @@ enum Command {
         web: PathBuf,
         #[arg(long, default_value_t = 10240)]
         storage_mib: u64,
-        /// Only behind a trusted loopback reverse proxy that sets X-Forwarded-For.
+        /// Refuse browser sign-ins that arrive without the proxy's X-Forwarded-For.
         #[arg(long)]
         proxy_client_ip: bool,
         /// Optional owner-only server name and approximate map location.
@@ -163,6 +185,9 @@ struct App {
     probes: Arc<Mutex<live::Probes>>,
     host_label: String,
     host_city: String,
+    hub: Arc<Mutex<remote::Hub>>,
+    kills: tokio::sync::broadcast::Sender<remote::Kill>,
+    remotes: Arc<Semaphore>,
 }
 
 async fn protect(State(app): State<App>, req: Request, next: Next) -> Response {
@@ -239,6 +264,10 @@ async fn main() -> Result<()> {
         )?,
         "Use restore to open a backup in a fresh data directory"
     );
+    conn.execute(
+        "UPDATE remote_sessions SET ended=unixepoch(),outcome='server_restart' WHERE ended IS NULL",
+        [],
+    )?;
     let app = App {
         db: Db(Arc::new(Mutex::new(conn))),
         root: data,
@@ -256,6 +285,9 @@ async fn main() -> Result<()> {
         probes: Default::default(),
         host_label,
         host_city,
+        hub: Default::default(),
+        kills: tokio::sync::broadcast::channel(64).0,
+        remotes: Arc::new(Semaphore::new(64)),
     };
     tokio::spawn(live::sample_host(app.clone()));
     tokio::spawn(drive::janitor(app.clone()));
@@ -282,11 +314,22 @@ async fn main() -> Result<()> {
         .route("/probe", post(live::report))
         .route("/fleet", get(live::fleet))
         .route("/devices/{id}/metrics", get(live::metrics))
+        .route("/devices/{id}/processes", get(remote::processes))
+        .route("/link", get(remote::link))
+        .route("/remote/open", get(remote::open))
+        .route("/remote/accept/{session}", get(remote::accept))
+        .route("/access", get(access::list))
+        .route("/access/route", get(access::route))
+        .route("/access/grants", post(access::request))
+        .route("/access/grants/{id}/{op}", post(access::decide))
+        .route("/access/cutoff", post(access::cutoff))
+        .route("/updates/check", get(updates::check))
         .route(
-            "/metrics/grants",
-            get(live::grants).post(live::request_grant),
+            "/updates/{platform}/{artifact}/{sequence}/{file}",
+            get(updates::fetch),
         )
-        .route("/metrics/grants/{id}/{op}", post(live::decide))
+        .route("/admin/overview", get(manage::overview))
+        .route("/admin/{action}", post(manage::act))
         .route("/devices/{id}/profile", post(feed::profile))
         .route("/messages", get(feed::messages))
         .route("/projects", post(feed::project))

@@ -117,6 +117,61 @@ pub fn desktop_input(site: &str, device: i64, nonce: &str) -> String {
     format!("Muster desktop login v1\n{site}\n{device}\n{nonce}")
 }
 
+/// What the controlled machine signs when its owner approves a request.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct GrantTerms {
+    pub id: i64,
+    pub target: i64,
+    pub requester: String,
+    pub requester_device: i64,
+    pub key: String,
+    pub scope: String,
+    pub expires: u64,
+}
+
+impl GrantTerms {
+    pub fn input(&self, site: &str) -> String {
+        format!(
+            "Muster access grant v1\n{site}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            self.id,
+            self.target,
+            self.requester,
+            self.requester_device,
+            self.key,
+            self.scope,
+            self.expires
+        )
+    }
+}
+
+/// What the requesting machine signs for each session opened under a grant.
+pub fn session_input(
+    site: &str,
+    session: &str,
+    grant: i64,
+    target: i64,
+    kind: &str,
+    args: &serde_json::Value,
+) -> String {
+    format!(
+        "Muster remote session v1\n{site}\n{session}\n{grant}\n{target}\n{kind}\n{}",
+        digest(args.to_string())
+    )
+}
+
+pub fn verify(key: &str, input: &str, signature: &str) -> bool {
+    let (Ok(key), Ok(signature)) = (decode(key), decode(signature)) else {
+        return false;
+    };
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key)
+        .verify(input.as_bytes(), &signature)
+        .is_ok()
+}
+
+pub fn platform() -> String {
+    format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Identity {
     pub server: String,
@@ -125,10 +180,21 @@ pub struct Identity {
 }
 
 impl Identity {
+    fn pair(&self) -> Result<Ed25519KeyPair> {
+        Ed25519KeyPair::from_pkcs8(&decode(&self.private_key)?)
+            .map_err(|_| anyhow::anyhow!("Invalid device identity"))
+    }
     pub fn sign(&self, input: &str) -> Result<String> {
-        let key = Ed25519KeyPair::from_pkcs8(&decode(&self.private_key)?)
-            .map_err(|_| anyhow::anyhow!("Invalid device identity"))?;
-        Ok(encode(key.sign(input.as_bytes())))
+        Ok(encode(self.pair()?.sign(input.as_bytes())))
+    }
+    pub fn public_key(&self) -> Result<String> {
+        use ring::signature::KeyPair;
+        Ok(encode(self.pair()?.public_key()))
+    }
+    pub fn read(home: &Path) -> Result<Self> {
+        Ok(serde_json::from_reader(fs::File::open(
+            home.join("identity.json"),
+        )?)?)
     }
 }
 

@@ -1,6 +1,9 @@
 mod client_drive;
 mod daemon;
 mod mcp;
+mod remote;
+mod serve;
+mod terminal;
 mod updater;
 use std::{
     fs,
@@ -61,31 +64,75 @@ enum Command {
         #[arg(last = true, required = true)]
         args: Vec<String>,
     },
-    /// Report resource totals only when local sharing is enabled. No command listener.
+    /// This machine's background service: presence, opt-in reporting and the remote
+    /// sessions its local policy allows. Dials out over HTTPS; opens no port.
     Daemon {
+        /// Send one resource sample over plain HTTPS and exit.
         #[arg(long)]
         once: bool,
     },
-    /// Change this machine's opt-in probe policy, never the server's.
+    /// This machine's own switches. No server or other member can change them.
+    ///   muster policy                      show
+    ///   muster policy metrics on|off       report load and the process list
+    ///   muster policy files on|off         let members use the shared folder
+    ///   muster policy remote off|approve|managed
+    ///   muster policy cutoff               close everything and drop every session
+    #[command(verbatim_doc_comment)]
     Policy {
-        #[arg(value_parser=["on","off","show"],default_value="show")]
+        #[arg(value_parser=["show","on","off","metrics","files","remote","cutoff"],default_value="show")]
         setting: String,
+        #[arg(value_parser=["on","off","approve","managed"])]
+        value: Option<String>,
+        /// Shared folder, with `files on`. Defaults to ~/Muster.
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// Limit the shared folder to these members, with `files on`. Repeatable.
+        #[arg(long)]
+        member: Vec<String>,
+        /// Loopback SSH port offered to tunnels, with `remote`. Defaults to 22.
+        #[arg(long)]
+        ssh_port: Option<u16>,
     },
     Metrics {
         device: i64,
     },
-    RequestMetrics {
-        device: i64,
+    /// Run a command on another machine and stream its output.
+    Exec {
+        /// Device id, device name, or a member with one connected computer.
+        target: String,
+        #[arg(long, default_value_t = 300)]
+        timeout: u64,
         #[arg(long)]
-        reason: String,
-        #[arg(long, default_value_t = 30)]
-        minutes: u32,
+        cwd: Option<String>,
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
     },
-    Grants,
-    Decide {
-        id: i64,
-        #[arg(value_parser=["approve","deny","revoke"])]
-        decision: String,
+    /// Interactive terminal on another machine.
+    Shell {
+        target: String,
+    },
+    /// SSH ProxyCommand: `Host muster-*` / `ProxyCommand muster proxy %n`.
+    Proxy {
+        target: String,
+    },
+    /// Read-only list of the busiest processes on another machine.
+    Ps {
+        target: String,
+    },
+    /// Another machine's shared folder.
+    Peer {
+        #[command(subcommand)]
+        action: Peer,
+    },
+    /// Requests and approvals for reaching other machines.
+    Access {
+        #[command(subcommand)]
+        action: Option<Access>,
+    },
+    /// Workspace administration, as far as this member's role allows.
+    Admin {
+        #[command(subcommand)]
+        action: Admin,
     },
     Ls {
         path: String,
@@ -226,6 +273,93 @@ enum Command {
     },
 }
 
+#[derive(Subcommand)]
+enum Peer {
+    Ls {
+        target: String,
+        #[arg(default_value = "")]
+        path: String,
+    },
+    Get {
+        target: String,
+        path: String,
+        out: PathBuf,
+    },
+    /// Never replaces an existing file.
+    Put {
+        target: String,
+        file: PathBuf,
+        #[arg(default_value = "")]
+        path: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum Access {
+    List,
+    Request {
+        target: String,
+        /// view (load and processes), files, exec (commands and terminal), ssh, or full.
+        #[arg(long, value_parser=["view","files","exec","ssh","full"])]
+        scope: String,
+        #[arg(long)]
+        reason: String,
+        #[arg(long, default_value_t = 60)]
+        minutes: u32,
+    },
+    /// Sign the approval with this machine's key. Run it on the machine being reached.
+    Approve {
+        id: i64,
+    },
+    Deny {
+        id: i64,
+    },
+    Revoke {
+        id: i64,
+    },
+    /// Withdraw every approval for this machine, switch it off and drop every session.
+    Cutoff,
+}
+
+#[derive(Subcommand)]
+enum Admin {
+    /// Banned addresses, locked browsers, members, hosted releases and rollouts.
+    Overview,
+    Unban {
+        #[arg(long, group = "what", required_unless_present = "device")]
+        ip: Option<std::net::IpAddr>,
+        #[arg(long, group = "what")]
+        device: Option<i64>,
+    },
+    /// A 15-minute invitation for one more computer of a member (default: yourself).
+    Invite {
+        member: Option<String>,
+    },
+    Add {
+        member: String,
+        #[arg(long, value_parser=["agent","chief","restricted","dropzone"], default_value="agent")]
+        role: String,
+        #[arg(long)]
+        manager: Option<String>,
+    },
+    Revoke {
+        device: i64,
+    },
+    /// Point machines at a hosted release: everyone, one role, or one device.
+    Rollout {
+        sequence: i64,
+        #[arg(long)]
+        role: Option<String>,
+        #[arg(long)]
+        device: Option<i64>,
+    },
+    /// Close every session, invitation and approval in the workspace.
+    Panic {
+        #[arg(long, required = true)]
+        confirmed: bool,
+    },
+}
+
 #[derive(Args, Default)]
 struct Filter {
     #[arg(long, group = "filter")]
@@ -264,6 +398,8 @@ struct Content {
 
 struct Api {
     http: Client,
+    site: String,
+    device: i64,
     base: String,
     token: String,
     key: String,
@@ -333,6 +469,8 @@ impl Api {
         .await?;
         Ok(Self {
             http,
+            site: server,
+            device: id.device,
             base,
             token: text(&login, "token")?.into(),
             key: key.unwrap_or_else(|| Uuid::new_v4().to_string()),
@@ -499,22 +637,96 @@ impl Api {
             }
             Status => request(self.get("me")).await,
             Daemon { .. } | Policy { .. } | Mcp | Update { .. } | Managed { .. } => unreachable!(),
+            Exec { .. } | Shell { .. } | Proxy { .. } => unreachable!(),
+            Ps { target } => {
+                let device = remote::resolve(self, &target).await?;
+                remote::ask(self, device, "ps", json!({})).await
+            }
+            Peer { action } => match action {
+                self::Peer::Ls { target, path } => {
+                    remote::ls(self, remote::resolve(self, &target).await?, &path).await
+                }
+                self::Peer::Get { target, path, out } => {
+                    remote::get(self, remote::resolve(self, &target).await?, &path, out).await
+                }
+                self::Peer::Put { target, file, path } => {
+                    remote::put(self, remote::resolve(self, &target).await?, file, &path).await
+                }
+            },
+            Access { action } => match action.unwrap_or(self::Access::List) {
+                self::Access::List => request(self.get("access")).await,
+                self::Access::Request {
+                    target,
+                    scope,
+                    reason,
+                    minutes,
+                } => {
+                    let device = remote::resolve(self, &target).await?;
+                    request(self.post("access/grants").json(
+                        &json!({"device":device,"scope":scope,"reason":reason,"minutes":minutes}),
+                    ))
+                    .await
+                }
+                self::Access::Approve { id } => remote::approve(self, id).await,
+                self::Access::Deny { id } => {
+                    request(self.post(&format!("access/grants/{id}/deny"))).await
+                }
+                self::Access::Revoke { id } => {
+                    let mut local = muster::policy::Approvals::read(&self.home)?;
+                    local.0.retain(|g| g.id != id);
+                    local.save(&self.home)?;
+                    request(self.post(&format!("access/grants/{id}/revoke"))).await
+                }
+                self::Access::Cutoff => {
+                    // Local first: it holds even if the workspace cannot be reached.
+                    muster::policy::LocalPolicy::cut_off(&self.home)?;
+                    request(
+                        self.post("access/cutoff")
+                            .json(&json!({"device":self.device})),
+                    )
+                    .await
+                }
+            },
+            Admin { action } => match action {
+                self::Admin::Overview => request(self.get("admin/overview")).await,
+                self::Admin::Unban { ip, device } => {
+                    request(
+                        self.post("admin/unban")
+                            .json(&json!({"ip":ip,"device":device})),
+                    )
+                    .await
+                }
+                self::Admin::Invite { member } => {
+                    request(self.post("admin/invite").json(&json!({"member":member}))).await
+                }
+                self::Admin::Add {
+                    member,
+                    role,
+                    manager,
+                } => {
+                    request(
+                        self.post("admin/add")
+                            .json(&json!({"member":member,"role":role,"manager":manager})),
+                    )
+                    .await
+                }
+                self::Admin::Revoke { device } => {
+                    request(self.post("admin/revoke").json(&json!({"device":device}))).await
+                }
+                self::Admin::Rollout {
+                    sequence,
+                    role,
+                    device,
+                } => {
+                    request(
+                        self.post("admin/rollout")
+                            .json(&json!({"sequence":sequence,"role":role,"device":device})),
+                    )
+                    .await
+                }
+                self::Admin::Panic { .. } => request(self.post("admin/panic")).await,
+            },
             Metrics { device } => request(self.get(&format!("devices/{device}/metrics"))).await,
-            RequestMetrics {
-                device,
-                reason,
-                minutes,
-            } => {
-                request(
-                    self.post("metrics/grants")
-                        .json(&json!({"device":device,"reason":reason,"minutes":minutes})),
-                )
-                .await
-            }
-            Grants => request(self.get("metrics/grants")).await,
-            Decide { id, decision } => {
-                request(self.post(&format!("metrics/grants/{id}/{decision}"))).await
-            }
             Ls { path, trash } => self.ls(&path, trash).await,
             Mkdir { path } => self.make_dir(&path).await,
             Mv { from, to } => self.move_node(&from, &to).await,
@@ -687,25 +899,80 @@ async fn main() -> Result<()> {
         let status = updater::managed(&root, &http, args).await?;
         std::process::exit(status);
     }
-    let result = if let Command::Update { action } = args.command {
-        updater::run(&root, &http, action).await?
-    } else if let Command::Policy { setting } = &args.command {
-        let mut policy = muster::policy::LocalPolicy::read(&root)?;
-        if setting != "show" {
-            policy.share_metrics = setting == "on";
-            policy.save(&root)?;
+    let result = match args.command {
+        Command::Update { action } => updater::run(&root, &http, action).await?,
+        Command::Policy {
+            setting,
+            value,
+            dir,
+            member,
+            ssh_port,
+        } => policy(&root, &setting, value.as_deref(), dir, member, ssh_port)?,
+        Command::Daemon { once } => {
+            let code = daemon::run(&root, http, once).await?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            json!({"reported":true})
         }
-        json!(policy)
-    } else if let Command::Daemon { once } = &args.command {
-        daemon::run(&root, http, *once).await?;
-        json!({"reported":true})
-    } else if let Command::Enroll { server, label } = &args.command {
-        enroll(&http, &path, server, label).await?
-    } else {
-        Api::connect(http, &path, args.key)
-            .await?
-            .run(args.command)
-            .await?
+        Command::Enroll { server, label } => enroll(&http, &path, &server, &label).await?,
+        // These own the terminal: nothing but the session may reach stdout.
+        Command::Proxy { target } => {
+            let api = Api::connect(http, &path, None).await?;
+            let device = remote::resolve(&api, &target).await?;
+            remote::proxy(&api, device).await?;
+            std::process::exit(0);
+        }
+        Command::Shell { target } => {
+            let api = Api::connect(http, &path, None).await?;
+            let device = remote::resolve(&api, &target).await?;
+            let code = terminal::shell(&api, device).await?;
+            std::process::exit(code);
+        }
+        Command::Exec {
+            target,
+            timeout,
+            cwd,
+            command,
+        } => {
+            let api = Api::connect(http, &path, None).await?;
+            let device = remote::resolve(&api, &target).await?;
+            let call =
+                json!({"command":command.join(" "),"cwd":cwd,"timeout":timeout,"key":args.key});
+            if args.json {
+                let result = remote::capture(&api, device, call).await?;
+                println!("{result}");
+                std::process::exit(result["exit"].as_i64().unwrap_or(1) as i32);
+            }
+            use io::Write;
+            let outcome = remote::exec(
+                &api,
+                device,
+                call,
+                !io::stdin().is_terminal(),
+                |channel, data| {
+                    if channel == 1 {
+                        let mut out = io::stdout().lock();
+                        out.write_all(data)?;
+                        out.flush()?;
+                    } else {
+                        io::stderr().write_all(data)?;
+                    }
+                    Ok(())
+                },
+            )
+            .await?;
+            if outcome.timed_out {
+                eprintln!("muster: the command exceeded {timeout}s and was stopped");
+            }
+            std::process::exit(outcome.code());
+        }
+        command => {
+            Api::connect(http, &path, args.key)
+                .await?
+                .run(command)
+                .await?
+        }
     };
     if args.json {
         println!("{result}")
@@ -713,4 +980,49 @@ async fn main() -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&result)?)
     }
     Ok(())
+}
+
+fn policy(
+    home: &Path,
+    setting: &str,
+    value: Option<&str>,
+    dir: Option<PathBuf>,
+    member: Vec<String>,
+    ssh_port: Option<u16>,
+) -> Result<Value> {
+    use muster::policy::{LocalPolicy, Remote};
+    let mut p = LocalPolicy::read(home)?;
+    let on = || match value {
+        Some("on") => Ok(true),
+        Some("off") => Ok(false),
+        _ => bail!("Say on or off"),
+    };
+    match setting {
+        "show" => return Ok(json!(p)),
+        "cutoff" => return Ok(json!(LocalPolicy::cut_off(home)?)),
+        "on" | "off" => p.share_metrics = setting == "on",
+        "metrics" => p.share_metrics = on()?,
+        "files" => {
+            p.files = on()?;
+            if let Some(dir) = dir {
+                fs::create_dir_all(&dir)?;
+                p.shared_dir = Some(dir.canonicalize()?);
+            }
+            // The list is restated each time: no --member means everyone the workspace allows.
+            p.files_members = member;
+        }
+        _ => {
+            p.remote = match value {
+                Some("off") => Remote::Off,
+                Some("approve") => Remote::Approve,
+                Some("managed") => Remote::Managed,
+                _ => bail!("Say off, approve or managed"),
+            };
+            if ssh_port.is_some() {
+                p.ssh_port = ssh_port;
+            }
+        }
+    }
+    p.save(home)?;
+    Ok(json!(p))
 }

@@ -33,7 +33,7 @@ fn main() {
 #[cfg(any(windows, target_os = "macos"))]
 mod desktop {
     use anyhow::{Context, Result, ensure};
-    use muster::policy::LocalPolicy;
+    use muster::policy::{Approvals, LocalPolicy, Remote};
     use muster::{Identity, desktop_input, private_dir, site_url};
     use reqwest::{
         Client,
@@ -41,7 +41,7 @@ mod desktop {
         redirect::Policy,
     };
     use serde_json::{Value, json};
-    use std::process::{Child, Command, Stdio};
+    use std::process::{Command, Stdio};
     use std::{
         fs::File,
         path::{Path, PathBuf},
@@ -63,44 +63,322 @@ mod desktop {
         menu::{CheckMenuItem, Menu, MenuEvent, MenuItem},
     };
 
-    struct Companion(Option<Child>);
-    impl Companion {
-        fn stop(&mut self) {
-            if let Some(mut p) = self.0.take() {
-                let _ = p.kill();
-                let _ = p.wait();
-            }
+    /// The machine's background service is a separate single-instance process. This
+    /// shell starts it and, when asked, stops it; closing the window never does.
+    fn service_exe() -> Result<PathBuf> {
+        Ok(std::env::current_exe()?.with_file_name(if cfg!(windows) {
+            "muster.exe"
+        } else {
+            "muster"
+        }))
+    }
+    fn quiet(cmd: &mut Command) -> &mut Command {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
         }
-        fn start(&mut self, home: &Path) -> Result<()> {
-            self.stop();
-            let exe = std::env::current_exe()?.with_file_name(if cfg!(windows) {
-                "muster.exe"
+        cmd.stdin(Stdio::null()).stdout(Stdio::null())
+    }
+    fn service_running(home: &Path) -> bool {
+        File::options()
+            .write(true)
+            .open(home.join("daemon.lock"))
+            .is_ok_and(|f| f.try_lock().is_err())
+    }
+    fn start_service(home: &Path) {
+        let log = File::options()
+            .create(true)
+            .append(true)
+            .open(home.join("daemon.log"))
+            .map_or(Stdio::null(), Stdio::from);
+        if let Ok(exe) = service_exe() {
+            // A second copy exits at once: the first holds the lock.
+            let _ = quiet(Command::new(exe).arg("--home").arg(home).arg("daemon"))
+                .stderr(log)
+                .spawn();
+        }
+    }
+    fn stop_service(home: &Path) {
+        // Only trust the recorded process id while the service lock is actually held.
+        if !service_running(home) {
+            return;
+        }
+        if let Ok(pid) = std::fs::read_to_string(home.join("daemon.pid")) {
+            let pid = pid.trim();
+            let _ = if cfg!(windows) {
+                quiet(Command::new("taskkill").args(["/F", "/PID", pid])).status()
             } else {
-                "muster"
-            });
-            let mut cmd = Command::new(exe);
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                cmd.creation_flags(0x08000000);
+                Command::new("kill").arg(pid).status()
+            };
+        }
+    }
+
+    /// A native question no web page can answer for the user. Everything that opens
+    /// this machine to others passes through here, so a tampered page cannot do it.
+    fn confirm(text: &str) -> bool {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::UI::WindowsAndMessaging::*;
+            let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain([0]).collect() };
+            let (text, title) = (wide(text), wide("Muster · 本机确认"));
+            // SAFETY: both strings are null-terminated and outlive the modal call.
+            unsafe {
+                MessageBoxW(
+                    std::ptr::null_mut(),
+                    text.as_ptr(),
+                    title.as_ptr(),
+                    MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST,
+                ) == IDYES
             }
-            self.0 = Some(
-                cmd.arg("--home")
-                    .arg(home)
-                    .arg("daemon")
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()?,
-            );
-            Ok(())
+        }
+        #[cfg(target_os = "macos")]
+        {
+            Command::new("osascript")
+                .args([
+                    "-e",
+                    "on run argv",
+                    "-e",
+                    "display dialog (item 1 of argv) with title \"Muster · 本机确认\" buttons {\"取消\", \"允许\"} default button 1 cancel button 1 with icon caution",
+                    "-e",
+                    "end run",
+                    "--",
+                ])
+                .arg(text)
+                .output()
+                .is_ok_and(|o| o.status.success())
         }
     }
-    impl Drop for Companion {
-        fn drop(&mut self) {
-            self.stop();
+
+    fn local_state(home: &Path, device: i64) -> Value {
+        let policy = LocalPolicy::read(home).unwrap_or_default();
+        json!({"device":device,"version":muster::VERSION,"platform":muster::platform(),
+            "policy":{"metrics":policy.share_metrics,"files":policy.files,"remote":policy.remote,
+                "members":policy.files_members,"folder":policy.shared()},
+            "approvals":Approvals::read(home).unwrap_or_default(),
+            "service":service_running(home),
+            "trusted":home.join("releases").join("release.pub").exists()})
+    }
+
+    fn switch(home: &Path, key: &str, on: bool) -> Result<()> {
+        let mut policy = LocalPolicy::read(home).unwrap_or_default();
+        match key {
+            "metrics" => policy.share_metrics = on,
+            "files" => policy.files = on,
+            // A stricter or wider mode chosen on the command line is kept when already on.
+            "remote" if on && policy.remote != Remote::Off => {}
+            "remote" => policy.remote = if on { Remote::Approve } else { Remote::Off },
+            _ => anyhow::bail!("unknown switch"),
+        }
+        policy.save(home)
+    }
+
+    fn scope_text(scope: &str) -> &'static str {
+        match scope {
+            "view" => "查看本机的资源占用和进程列表",
+            "files" => "读写本机的共享文件夹",
+            "exec" => "在本机执行命令、打开终端",
+            "ssh" => "通过 SSH 登录本机",
+            _ => "完全访问本机（命令、终端、SSH 与共享文件夹）",
         }
     }
+
+    /// Ask, sign with this machine's key, and remember the approval locally. The
+    /// background service honours this local record, never the server's word.
+    fn approve(home: &Path, site: &str, g: &Value) -> Result<Value> {
+        let id = Identity::read(home)?;
+        let field = |k: &str| g[k].as_str().context("申请内容不完整").map(str::to_owned);
+        let number = |k: &str| g[k].as_i64().context("申请内容不完整");
+        ensure!(number("device")? == id.device, "请在被访问的那台电脑上批准");
+        let seconds = number("seconds")?;
+        ensure!((60..=86400).contains(&seconds), "申请时长无效");
+        let scope = field("scope")?;
+        let mut policy = LocalPolicy::read(home).unwrap_or_default();
+        let opens = match scope.as_str() {
+            "view" => !policy.share_metrics,
+            "files" => !policy.files,
+            _ => policy.remote == Remote::Off,
+        };
+        let question = format!(
+            "{} 的电脑「{}」申请在 {} 分钟内{}。\n\n事由：{}\n{}\n是否批准？可随时在「访问管理」撤销。",
+            field("requester")?,
+            g["from_label"].as_str().unwrap_or("未命名"),
+            seconds / 60,
+            scope_text(&scope),
+            g["reason"].as_str().unwrap_or_default(),
+            if opens {
+                "\n批准会同时打开本机对应的开关。\n"
+            } else {
+                ""
+            },
+        );
+        ensure!(confirm(&question), "已在本机拒绝");
+        let terms = muster::GrantTerms {
+            id: number("id")?,
+            target: id.device,
+            requester: field("requester")?,
+            requester_device: number("from")?,
+            key: field("key")?,
+            scope: scope.clone(),
+            expires: muster::policy::now() + seconds as u64,
+        };
+        let signature = id.sign(&terms.input(site))?;
+        let mut local = Approvals::read(home).unwrap_or_default();
+        local.0.retain(|a| a.id != terms.id);
+        local.0.push(muster::policy::Approval {
+            id: terms.id,
+            requester: terms.requester,
+            device: terms.requester_device,
+            key: terms.key,
+            scope: terms.scope,
+            expires: terms.expires,
+        });
+        local.save(home)?;
+        match scope.as_str() {
+            "view" => policy.share_metrics = true,
+            "files" => policy.files = true,
+            "full" => {
+                policy.files = true;
+                policy.remote = if policy.remote == Remote::Off {
+                    Remote::Approve
+                } else {
+                    policy.remote
+                };
+            }
+            _ if policy.remote == Remote::Off => policy.remote = Remote::Approve,
+            _ => {}
+        }
+        policy.save(home)?;
+        Ok(json!({"id":terms.id,"expires":terms.expires,"signature":signature}))
+    }
+
+    async fn cli_token(http: &Client, site: &str, id: &Identity) -> Result<String> {
+        let base = format!("{site}/api/v1");
+        let challenge: Value = http
+            .post(format!("{base}/challenge"))
+            .json(&json!({"device":id.device}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let nonce = challenge["nonce"]
+            .as_str()
+            .context("服务器未返回设备验证请求")?;
+        let signature = id.sign(&muster::signing_input(site, id.device, nonce))?;
+        let login: Value = http
+            .post(format!("{base}/session"))
+            .json(&json!({"nonce":nonce,"signature":signature,"version":muster::VERSION}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        Ok(login["token"].as_str().context("登录失败")?.to_owned())
+    }
+
+    /// Download, verify against the pinned publisher key, prove the new client can
+    /// sign in, then swap both programs. The previous pair stays beside them as `.old`.
+    #[cfg(windows)]
+    fn install_update(home: &Path, site: &str, sequence: u64) -> Result<()> {
+        const PROGRAMS: [(&str, &str); 2] =
+            [("desktop", "muster-desktop.exe"), ("cli", "muster.exe")];
+        let key = muster::release::read_small(&home.join("releases").join("release.pub"), 128)
+            .context("这台电脑还没有登记发布公钥，无法验证更新")?;
+        let id = Identity::read(home)?;
+        let exe = std::env::current_exe()?;
+        let dir = exe.parent().context("无法确定程序目录")?;
+        let stage = dir.join(".update");
+        let _ = std::fs::remove_dir_all(&stage);
+        std::fs::create_dir_all(&stage)?;
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        rt.block_on(async {
+            let http = Client::builder()
+                .redirect(Policy::none())
+                .timeout(Duration::from_secs(900))
+                .build()?;
+            let token = cli_token(&http, site, &id).await?;
+            for (artifact, name) in PROGRAMS {
+                let base = format!(
+                    "{site}/api/v1/updates/{}/{artifact}/{sequence}",
+                    muster::platform()
+                );
+                let get = async |file: &str| {
+                    anyhow::Ok(
+                        http.get(format!("{base}/{file}"))
+                            .bearer_auth(&token)
+                            .send()
+                            .await?
+                            .error_for_status()
+                            .context("服务器上没有这个版本的完整安装内容")?
+                            .bytes()
+                            .await?,
+                    )
+                };
+                let m = muster::release::verify(
+                    &get("release.json").await?,
+                    &get("release.sig").await?,
+                    &key,
+                )
+                .context("更新签名无效，已放弃")?;
+                let kind = if m.artifact.is_empty() {
+                    "cli"
+                } else {
+                    m.artifact.as_str()
+                };
+                ensure!(
+                    m.sequence == sequence && kind == artifact,
+                    "更新内容与通知不符"
+                );
+                let bin = get("muster.bin").await?;
+                ensure!(
+                    bin.len() as u64 == m.size && muster::digest(&bin) == m.sha256,
+                    "下载内容校验失败"
+                );
+                std::fs::write(stage.join(name), &bin)?;
+            }
+            anyhow::Ok(())
+        })?;
+        let healthy = quiet(
+            Command::new(stage.join("muster.exe"))
+                .arg("--home")
+                .arg(home)
+                .args(["--json", "check"]),
+        )
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+        ensure!(healthy, "新版本无法连接工作区，已保留当前版本");
+        stop_service(home);
+        std::thread::sleep(Duration::from_millis(600));
+        for (i, (_, name)) in PROGRAMS.iter().enumerate() {
+            let (current, old) = (dir.join(name), dir.join(format!("{name}.old")));
+            let _ = std::fs::remove_file(&old);
+            let swapped = std::fs::rename(&current, &old)
+                .and_then(|_| std::fs::rename(stage.join(name), &current));
+            if let Err(e) = swapped {
+                // Put back whatever was already moved, so the installed pair still matches.
+                for (_, name) in &PROGRAMS[..=i] {
+                    let old = dir.join(format!("{name}.old"));
+                    if old.exists() {
+                        let _ = std::fs::remove_file(dir.join(name));
+                        let _ = std::fs::rename(old, dir.join(name));
+                    }
+                }
+                start_service(home);
+                return Err(e).context("无法替换程序文件，已保留当前版本");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&stage);
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    fn install_update(_: &Path, _: &str, _: u64) -> Result<()> {
+        anyhow::bail!("请下载新版 Muster.app 并替换当前应用")
+    }
+
     use wry::{NewWindowResponse, WebContext, WebViewBuilder};
 
     enum Frame {
@@ -108,8 +386,14 @@ mod desktop {
         Maximize,
         Close,
         Show,
-        ToggleProbe,
+        /// A tray checkbox: the switch name and its new state.
+        Switch(&'static str),
+        CutOff,
+        /// A request from the workspace page, as JSON.
+        Local(String),
+        Updated(Option<String>),
         Quit,
+        QuitAll,
         #[cfg(windows)]
         ToggleStartup,
     }
@@ -244,17 +528,27 @@ mod desktop {
         if !home.join("identity.json").try_exists()? {
             return first_run(home);
         }
-        let id: Identity = serde_json::from_reader(
-            File::open(home.join("identity.json"))
-                .context("这台电脑尚未登记，请先运行 muster enroll")?,
-        )?;
+        // Started at sign-in: stay in the tray and keep trying while the network comes up.
+        let background = std::env::args().any(|a| a == "--background");
+        let id = Identity::read(&home).context("这台电脑尚未登记，请先运行 muster enroll")?;
         let site = site_url(&id.server)?;
+        let device = id.device;
+        start_service(&home);
+        if let Ok(exe) = std::env::current_exe() {
+            for name in ["muster-desktop.exe.old", "muster.exe.old"] {
+                let _ = std::fs::remove_file(exe.with_file_name(name));
+            }
+        }
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let headers = rt
-            .block_on(authorize(&site, &id))
-            .context("连接服务器失败，请检查网络后重新打开")?;
+        let headers = loop {
+            match rt.block_on(authorize(&site, &id)) {
+                Ok(headers) => break headers,
+                Err(_) if background => std::thread::sleep(Duration::from_secs(10)),
+                Err(e) => return Err(e).context("连接服务器失败，请检查网络后重新打开"),
+            }
+        };
         drop(id);
         drop(rt);
         let data = home.join("desktop");
@@ -274,20 +568,33 @@ mod desktop {
         let window = window
             .with_inner_size(LogicalSize::new(1160, 800))
             .with_min_inner_size(LogicalSize::new(360, 480))
+            .with_visible(!background)
             .build(&events)?;
         let root = format!("{site}/");
         let page = root.clone();
+        let policy = LocalPolicy::read(&home).unwrap_or_default();
         let menu = Menu::new();
         let show = MenuItem::with_id("show", "打开工作区", true, None);
-        let probe = CheckMenuItem::with_id(
-            "probe",
-            "允许本机上报资源",
+        let metrics = CheckMenuItem::with_id(
+            "metrics",
+            "允许上报设备资源",
             true,
-            LocalPolicy::read(&home).is_ok_and(|p| p.share_metrics),
+            policy.share_metrics,
             None,
         );
-        let quit = MenuItem::with_id("quit", "退出 Muster", true, None);
-        menu.append_items(&[&show, &probe])?;
+        let files =
+            CheckMenuItem::with_id("files", "允许成员读写本机共享夹", true, policy.files, None);
+        let remote = CheckMenuItem::with_id(
+            "remote",
+            "允许其他设备申请访问本机（命令 / SSH）",
+            true,
+            policy.remote != Remote::Off,
+            None,
+        );
+        let cutoff = MenuItem::with_id("cutoff", "立即切断全部远程访问", true, None);
+        let quit = MenuItem::with_id("quit", "退出界面（后台服务继续运行）", true, None);
+        let quit_all = MenuItem::with_id("quit_all", "退出并停止后台服务", true, None);
+        menu.append_items(&[&show, &metrics, &files, &remote, &cutoff])?;
         #[cfg(windows)]
         let startup = CheckMenuItem::with_id(
             "startup",
@@ -298,7 +605,7 @@ mod desktop {
         );
         #[cfg(windows)]
         menu.append(&startup)?;
-        menu.append(&quit)?;
+        menu.append_items(&[&quit, &quit_all])?;
         let mut pixels = Vec::with_capacity(32 * 32 * 4);
         for y in 0i32..32 {
             for x in 0i32..32 {
@@ -320,38 +627,44 @@ mod desktop {
             .with_tooltip("Muster")
             .with_icon(tray_icon::Icon::from_rgba(pixels, 32, 32)?)
             .build()?;
-        let mut companion = Companion(None);
-        if probe.is_checked() && companion.start(&home).is_err() {
-            probe.set_checked(false);
-        }
         let tray_proxy = events.create_proxy();
         MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| {
             let action = match e.id.as_ref() {
                 "show" => Frame::Show,
-                "probe" => Frame::ToggleProbe,
+                "metrics" => Frame::Switch("metrics"),
+                "files" => Frame::Switch("files"),
+                "remote" => Frame::Switch("remote"),
+                "cutoff" => Frame::CutOff,
                 "quit" => Frame::Quit,
+                "quit_all" => Frame::QuitAll,
                 #[cfg(windows)]
                 "startup" => Frame::ToggleStartup,
                 _ => return,
             };
             let _ = tray_proxy.send_event(action);
         })));
+        let ipc_root = root.clone();
         let webview = WebViewBuilder::new_with_web_context(&mut context)
             .with_incognito(true)
             .with_devtools(false)
-            .with_initialization_script(if cfg!(windows) {
-                "window.musterFrame=true"
-            } else {
-                "window.musterFrame=false"
-            })
+            .with_initialization_script(format!(
+                "window.musterFrame={};window.musterDesktop={}",
+                cfg!(windows),
+                json!({"version":muster::VERSION,"platform":muster::platform(),"device":device})
+            ))
             .with_ipc_handler(move |request| {
-                if request.uri().to_string() != page {
+                if request.uri().to_string() != page
+                    && !request.uri().to_string().starts_with(&ipc_root)
+                {
                     return;
                 }
                 let command = match request.body().as_str() {
                     "minimize" => Frame::Minimize,
                     "maximize" => Frame::Maximize,
                     "close" => Frame::Close,
+                    body if body.starts_with('{') && body.len() <= 4096 => {
+                        Frame::Local(body.to_owned())
+                    }
                     _ => return,
                 };
                 let _ = proxy.send_event(command);
@@ -360,9 +673,26 @@ mod desktop {
             .with_navigation_handler(move |url| url.starts_with(&root))
             .with_url_and_headers(format!("{site}/api/v1/desktop/open"), headers)
             .build(&window)?;
+        let worker = events.create_proxy();
+        let emit = |webview: &wry::WebView, name: &str, detail: &Value| {
+            let _ = webview.evaluate_script(&format!(
+                "window.dispatchEvent(new CustomEvent('{name}',{{detail:{detail}}}))"
+            ));
+        };
         events.run(move |event, _, flow| {
             let _keep_alive = (&window, &webview, &context, &_tray);
             *flow = ControlFlow::Wait;
+            // After any local change: the tray and the page both show what is on disk.
+            let sync = || {
+                let policy = LocalPolicy::read(&home).unwrap_or_default();
+                metrics.set_checked(policy.share_metrics);
+                files.set_checked(policy.files);
+                remote.set_checked(policy.remote != Remote::Off);
+                if !service_running(&home) {
+                    start_service(&home);
+                }
+                emit(&webview, "muster-local", &local_state(&home, device));
+            };
             match event {
                 Event::UserEvent(Frame::Minimize) => window.set_minimized(true),
                 Event::UserEvent(Frame::Maximize) => window.set_maximized(!window.is_maximized()),
@@ -371,18 +701,74 @@ mod desktop {
                     window.set_minimized(false);
                     window.set_focus();
                 }
-                Event::UserEvent(Frame::ToggleProbe) => {
-                    let enabled = probe.is_checked() && companion.start(&home).is_ok();
-                    if (LocalPolicy {
-                        share_metrics: enabled,
-                    })
-                    .save(&home)
-                    .is_err()
-                        || !enabled
-                    {
-                        companion.stop();
-                        probe.set_checked(false);
+                // The tray is native: the click itself is the owner's decision.
+                Event::UserEvent(Frame::Switch(key)) => {
+                    let on = match key {
+                        "metrics" => metrics.is_checked(),
+                        "files" => files.is_checked(),
+                        _ => remote.is_checked(),
+                    };
+                    let _ = switch(&home, key, on);
+                    sync();
+                }
+                Event::UserEvent(Frame::CutOff) => {
+                    let _ = LocalPolicy::cut_off(&home);
+                    sync();
+                }
+                Event::UserEvent(Frame::Local(body)) => {
+                    let v: Value = serde_json::from_str(&body).unwrap_or_default();
+                    match v["local"].as_str() {
+                        Some("set") => {
+                            let on = v["value"] == true;
+                            let (key, question) = match v["key"].as_str() {
+                                Some("metrics") => ("metrics", "允许这台电脑向工作区上报 CPU、内存、磁盘和网速，并让有权限的成员查看进程列表？"),
+                                Some("files") => ("files", "允许工作区成员读写这台电脑的共享文件夹？\n\n其他位置的文件不会被访问。"),
+                                Some("remote") => ("remote", "允许其他设备申请访问这台电脑（执行命令、终端、SSH）？\n\n每一次访问仍需要你在本机逐个批准。"),
+                                _ => ("", ""),
+                            };
+                            // Closing is always immediate; opening is confirmed outside the page.
+                            if !key.is_empty() && (!on || confirm(question)) {
+                                let _ = switch(&home, key, on);
+                            }
+                        }
+                        Some("cutoff") => {
+                            let _ = LocalPolicy::cut_off(&home);
+                        }
+                        Some("approve") => {
+                            let detail = approve(&home, &site, &v["grant"]).unwrap_or_else(
+                                |e| json!({"id":v["grant"]["id"],"error":e.to_string()}),
+                            );
+                            emit(&webview, "muster-approved", &detail);
+                        }
+                        Some("forget") => {
+                            if let (Ok(mut local), Some(id)) = (Approvals::read(&home), v["id"].as_i64()) {
+                                local.0.retain(|a| a.id != id);
+                                let _ = local.save(&home);
+                            }
+                        }
+                        Some("update") => {
+                            let version = v["version"].as_str().unwrap_or("新版本").chars().take(40).collect::<String>();
+                            if let Some(sequence) = v["sequence"].as_u64()
+                                && confirm(&format!("安装 Muster {version}？\n\n程序会先验证发布签名，完成后自动重新打开。"))
+                            {
+                                let (home, site, done) = (home.clone(), site.clone(), worker.clone());
+                                std::thread::spawn(move || {
+                                    let error = install_update(&home, &site, sequence).err().map(|e| format!("{e:#}"));
+                                    let _ = done.send_event(Frame::Updated(error));
+                                });
+                            }
+                        }
+                        _ => {}
                     }
+                    sync();
+                }
+                Event::UserEvent(Frame::Updated(None)) => {
+                    if std::env::current_exe().and_then(|exe| Command::new(exe).spawn()).is_ok() {
+                        *flow = ControlFlow::Exit;
+                    }
+                }
+                Event::UserEvent(Frame::Updated(Some(error))) => {
+                    emit(&webview, "muster-update", &json!({"error":error}));
                 }
                 #[cfg(windows)]
                 Event::UserEvent(Frame::ToggleStartup) => {
@@ -390,7 +776,15 @@ mod desktop {
                     startup.set_checked(startup_enabled());
                 }
                 Event::UserEvent(Frame::Quit) => {
-                    companion.stop();
+                    // With every switch off there is nothing for the service to do.
+                    let policy = LocalPolicy::read(&home).unwrap_or_default();
+                    if !policy.share_metrics && !policy.files && policy.remote == Remote::Off {
+                        stop_service(&home);
+                    }
+                    *flow = ControlFlow::Exit;
+                }
+                Event::UserEvent(Frame::QuitAll) => {
+                    stop_service(&home);
                     *flow = ControlFlow::Exit;
                 }
                 Event::UserEvent(Frame::Close)
@@ -427,7 +821,7 @@ mod desktop {
         if on {
             k.set_value(
                 "Muster",
-                &format!("\"{}\"", std::env::current_exe()?.display()),
+                &format!("\"{}\" --background", std::env::current_exe()?.display()),
             )?;
         } else if startup_enabled() {
             k.delete_value("Muster")?;

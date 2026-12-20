@@ -18,6 +18,9 @@ pub struct Manifest {
     pub arch: String,
     pub size: u64,
     pub sha256: String,
+    /// Empty for the command-line client; `desktop` for the window shell.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub artifact: String,
 }
 
 pub fn read_small(path: &Path, limit: u64) -> Result<Vec<u8>> {

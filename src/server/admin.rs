@@ -50,8 +50,8 @@ fn new_box(db: &Connection, name: &str, manager: &str) -> Result<()> {
     Ok(())
 }
 
-fn revoke_member(db: &Connection, member: &str) -> Result<()> {
-    db.execute("UPDATE metric_grants SET status='revoked' WHERE requester=?1 OR device IN(SELECT id FROM devices WHERE member=?1)",[member])?;
+pub(super) fn revoke_member(db: &Connection, member: &str) -> Result<()> {
+    db.execute("UPDATE access_grants SET status='revoked',decided=unixepoch() WHERE status IN ('pending','approved') AND (requester=?1 OR device IN(SELECT id FROM devices WHERE member=?1))",[member])?;
     db.execute("UPDATE devices SET active=0 WHERE member=?", [member])?;
     db.execute(
         "DELETE FROM sessions WHERE device IN (SELECT id FROM devices WHERE member=?)",
@@ -62,7 +62,34 @@ fn revoke_member(db: &Connection, member: &str) -> Result<()> {
     Ok(())
 }
 
-fn create(db: &Connection, name: &str, role: &str, manager: Option<&str>) -> Result<()> {
+/// A single-use, 15-minute invitation for one more computer of an existing member.
+pub(super) fn invitation(db: &Connection, name: &str, actor: &str) -> Result<String> {
+    let code = secret();
+    db.execute("DELETE FROM invitations WHERE expires<=unixepoch()", [])?;
+    ensure!(
+        db.execute(
+            "INSERT INTO invitations SELECT ?,name,unixepoch()+900 FROM members WHERE name=? AND enabled=1",
+            params![digest(&code), name]
+        )? == 1,
+        "Unknown or disabled member"
+    );
+    audit(db, actor, "invite", name)?;
+    Ok(code)
+}
+
+/// Close every session and pending credential. Enrolled computers sign in again
+/// with their keys; browsers must be bound again with a new key.
+pub(super) fn panic_reset(db: &Connection, actor: &str) -> Result<()> {
+    db.execute_batch(
+        "DELETE FROM sessions; DELETE FROM invitations; DELETE FROM browser_keys;
+         UPDATE devices SET active=0 WHERE kind='web';
+         UPDATE access_grants SET status='revoked',decided=unixepoch() WHERE status IN ('pending','approved');",
+    )?;
+    audit(db, actor, "panic_reset", "all sessions")?;
+    Ok(())
+}
+
+pub(super) fn create(db: &Connection, name: &str, role: &str, manager: Option<&str>) -> Result<()> {
     ensure!(
         (1..=32).contains(&name.chars().count())
             && name
@@ -233,6 +260,7 @@ pub fn execute(root: &Path, cmd: Command) -> Result<()> {
             if let Some(ip) = ip {
                 let ip = ip.to_canonical().to_string();
                 tx.execute("DELETE FROM login_limits WHERE ip=?", [&ip])?;
+                tx.execute("DELETE FROM ip_bans WHERE ip=?", [&ip])?;
                 audit(&tx, "local", "unban_ip", ip)?;
             } else if let Some(device) = device {
                 ensure!(
@@ -321,13 +349,36 @@ pub fn execute(root: &Path, cmd: Command) -> Result<()> {
                 println!("{line}")
             }
         }
+        Command::PanicReset { confirmed: _ } => {
+            panic_reset(&tx, "local")?;
+            eprintln!(
+                "All sessions closed. Browsers need a new key; computers reconnect on their own."
+            );
+        }
+        Command::Release { bundle } => super::updates::add(&tx, root, &bundle)?,
+        Command::Releases => println!(
+            "{}",
+            super::updates::catalog(&tx).map_err(|e| anyhow::anyhow!(e.1))?
+        ),
+        Command::Rollout {
+            sequence,
+            role,
+            device,
+        } => {
+            let q = super::updates::Rollout {
+                sequence,
+                role,
+                device,
+            };
+            super::updates::roll_out(&tx, "local", &q).map_err(|_| {
+                anyhow::anyhow!("Host that sequence first; use --role or --device, not both")
+            })?;
+            eprintln!("Recorded. Connected machines are told when they next report in.");
+        }
         _ => unreachable!(),
     }
     if let Some(name) = invite {
-        let code = secret();
-        tx.execute("DELETE FROM invitations WHERE expires<=unixepoch()", [])?;
-        ensure!(tx.execute("INSERT INTO invitations SELECT ?,name,unixepoch()+900 FROM members WHERE name=? AND enabled=1",params![digest(&code),name])?==1,"Unknown or disabled member");
-        audit(&tx, "local", "invite", &name)?;
+        let code = invitation(&tx, &name, "local")?;
         tx.commit()?;
         eprintln!("{name}: single use, 15 minutes; grants access to this member's history.");
         println!("{code}");
@@ -411,7 +462,10 @@ fn copy_snapshot(from: &Path, to: &Path, restore: bool) -> Result<()> {
     }
     tx.execute_batch("DELETE FROM sessions; DELETE FROM invitations; DELETE FROM browser_keys; DELETE FROM login_limits;")?;
     tx.execute_batch(
-        "DELETE FROM drive_uploads; DELETE FROM drive_garbage; DELETE FROM metric_grants;",
+        "DELETE FROM drive_uploads; DELETE FROM drive_garbage; DELETE FROM login_limits;
+         UPDATE access_grants SET status='revoked' WHERE status IN ('pending','approved');
+         UPDATE remote_sessions SET ended=coalesce(ended,unixepoch());
+         DELETE FROM rollouts; DELETE FROM releases;",
     )?;
     if restore {
         tx.execute_batch(

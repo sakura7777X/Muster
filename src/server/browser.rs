@@ -104,26 +104,32 @@ pub struct Bind {
 
 // The server listens on loopback. Only trust the rightmost address written by an
 // explicitly configured reverse proxy, never a client-supplied leftmost hop.
+// The listener is loopback-only, so the rightmost hop is always written by the local
+// proxy. Without a proxy (development) there is no address to limit.
 fn source(app: &App, h: &HeaderMap) -> Result<Option<String>> {
-    if !app.proxy_client_ip {
-        return Ok(None);
-    }
     let ip = h
         .get_all("x-forwarded-for")
         .iter()
         .next_back()
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.rsplit(',').next())
-        .and_then(|v| v.trim().parse::<IpAddr>().ok())
-        .ok_or(BAD)?;
-    Ok(Some(ip.to_canonical().to_string()))
+        .and_then(|v| v.trim().parse::<IpAddr>().ok());
+    match ip {
+        Some(ip) => Ok(Some(ip.to_canonical().to_string())),
+        None if app.proxy_client_ip => Err(BAD),
+        None => Ok(None),
+    }
 }
 
 fn admission(db: &Connection, ip: Option<&str>) -> Result<()> {
-    if let Some(ip) = ip && db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM login_limits WHERE ip=? AND failures>=5 AND expires>unixepoch())",
-        [ip], |r|r.get::<_,bool>(0))? {
-        return Err(Error(StatusCode::TOO_MANY_REQUESTS,"login_limited"));
+    if let Some(ip) = ip
+        && db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM ip_bans WHERE ip=?)",
+            [ip],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        return Err(Error(StatusCode::FORBIDDEN, "banned"));
     }
     Ok(())
 }
@@ -131,7 +137,15 @@ fn admission(db: &Connection, ip: Option<&str>) -> Result<()> {
 fn failed(db: &Connection, ip: Option<&str>) -> Result<()> {
     if let Some(ip) = ip {
         db.execute("DELETE FROM login_limits WHERE expires<=unixepoch()", [])?;
-        db.execute("INSERT INTO login_limits(ip,failures,expires) VALUES(?,1,unixepoch()+900) ON CONFLICT(ip) DO UPDATE SET failures=failures+1,expires=unixepoch()+900",[ip])?;
+        db.execute("INSERT INTO login_limits(ip,failures,expires) VALUES(?,1,unixepoch()+86400) ON CONFLICT(ip) DO UPDATE SET failures=failures+1,expires=unixepoch()+86400",[ip])?;
+        // Five wrong attempts within a day close the address until an administrator reopens it.
+        if db.execute(
+            "INSERT OR IGNORE INTO ip_bans(ip,reason) SELECT ip,'login' FROM login_limits WHERE ip=? AND failures>=5",
+            [ip],
+        )? == 1
+        {
+            audit(db, "server", "ban_ip", ip)?;
+        }
     }
     Ok(())
 }
@@ -148,6 +162,15 @@ pub async fn bind(State(app): State<App>, h: HeaderMap, Json(req): Json<Bind>) -
         return Err(BAD);
     }
     let hash = digest(req.key.to_ascii_lowercase());
+    // Kept for the owner's device list: where and with what a browser was first bound.
+    let agent: String = h
+        .get("user-agent")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect();
     let token = app
         .db
         .run(move |db| {
@@ -182,10 +205,10 @@ pub async fn bind(State(app): State<App>, h: HeaderMap, Json(req): Json<Bind>) -
                 return Ok(None);
             }
             db.execute("DELETE FROM browser_keys WHERE hash=?", [hash])?;
-            db.execute("DELETE FROM login_limits WHERE ip=?", [ip])?;
+            db.execute("DELETE FROM login_limits WHERE ip=?", [&ip])?;
             db.execute(
-                "INSERT INTO devices(member,label,kind,credential,version) VALUES(?,?,'web',?,?)",
-                params![member, req.label, auth::secret(), VERSION],
+                "INSERT INTO devices(member,label,kind,credential,version,bound_ip,bound_agent) VALUES(?,?,'web',?,?,?,?)",
+                params![member, req.label, auth::secret(), VERSION, ip.as_deref().unwrap_or_default(), agent],
             )?;
             let device = db.last_insert_rowid();
             audit(db, &member, "bind_browser", device)?;

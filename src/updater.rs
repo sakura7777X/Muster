@@ -107,12 +107,24 @@ fn http_channel(source: &str) -> Result<url::Url> {
     }
     Ok(url)
 }
-async fn fetch(http: &Client, source: &str, name: &str, path: &Path, max: u64) -> Result<()> {
+async fn fetch(
+    http: &Client,
+    source: &str,
+    name: &str,
+    path: &Path,
+    max: u64,
+    hosted: Option<&Api>,
+) -> Result<()> {
     let mut dest = fs::File::create_new(path)?;
-    if source.contains("://") {
-        let mut res = http
-            .get(http_channel(source)?.join(name)?)
-            .timeout(Duration::from_secs(120))
+    if hosted.is_some() || source.contains("://") {
+        // Releases hosted by the workspace are fetched with this device's session; the
+        // signature check below is what makes them trustworthy, not where they came from.
+        let req = match hosted {
+            Some(api) => api.get(&format!("{source}/{name}")),
+            None => http.get(http_channel(source)?.join(name)?),
+        };
+        let mut res = req
+            .timeout(Duration::from_secs(600))
             .send()
             .await?
             .error_for_status()?;
@@ -156,15 +168,22 @@ fn health(path: &Path, home: &Path) -> Result<()> {
     let _ = proc.wait();
     anyhow::bail!("New CLI health check timed out; previous release remains active")
 }
-async fn apply(home: &Path, dir: &Path, http: &Client, source: &str) -> Result<Value> {
+async fn apply(
+    home: &Path,
+    dir: &Path,
+    http: &Client,
+    source: &str,
+    hosted: Option<&Api>,
+) -> Result<Value> {
     let guard = lock(dir)?;
     guard.try_lock().context("Managed CLI is busy")?;
     let mut s = state(dir)?;
     let stage = tempfile::tempdir_in(dir)?;
     for (name, max) in [("release.json", 8192), ("release.sig", 256)] {
-        fetch(http, source, name, &stage.path().join(name), max).await?;
+        fetch(http, source, name, &stage.path().join(name), max, hosted).await?;
     }
     let m = trusted(dir, stage.path())?;
+    ensure!(m.artifact.is_empty(), "Not a command-line release");
     if s.current == Some(m.sequence) {
         validate(dir, m.sequence)?;
         return Ok(json!({"current":m.sequence,"changed":false}));
@@ -174,7 +193,7 @@ async fn apply(home: &Path, dir: &Path, http: &Client, source: &str) -> Result<V
         "Release is stale or previously rolled back"
     );
     let executable = bin(stage.path());
-    fetch(http, source, "muster.bin", &executable, m.size).await?;
+    fetch(http, source, "muster.bin", &executable, m.size, hosted).await?;
     ensure!(
         executable.metadata()?.len() == m.size && file_digest(&executable)? == m.sha256,
         "Payload checksum mismatch"
@@ -212,7 +231,7 @@ pub async fn run(home: &Path, http: &Client, action: Update) -> Result<Value> {
             Ok(json!({"pinned":true}))
         }
         Update::Status => Ok(json!(state(&dir)?)),
-        Update::Apply { source } => apply(home, &dir, http, &source).await,
+        Update::Apply { source } => apply(home, &dir, http, &source, None).await,
         Update::Channel { url } => {
             if let Some(u) = &url {
                 http_channel(u)?;
@@ -257,7 +276,7 @@ pub async fn managed(home: &Path, http: &Client, args: Vec<String>) -> Result<i3
                 info["role"].as_str(),
                 Some("agent" | "restricted" | "dropzone")
             ) {
-                apply(home, &dir, http, &url).await?;
+                apply(home, &dir, http, &url, None).await?;
             }
             anyhow::Ok(())
         }
@@ -266,18 +285,93 @@ pub async fn managed(home: &Path, http: &Client, args: Vec<String>) -> Result<i3
             eprintln!("Automatic update skipped; retaining installed release");
         }
     }
-    let guard = lock(&dir)?;
-    guard.try_lock_shared().context("Update in progress")?;
-    let path = if let Some(n) = state(&dir)?.current {
-        validate(&dir, n)?
-    } else {
-        std::env::current_exe()?
-    };
-    Ok(Command::new(path)
-        .arg("--home")
-        .arg(home)
-        .args(args)
-        .status()?
-        .code()
-        .unwrap_or(1))
+    let service = args[0] == "daemon";
+    let mut fresh = false;
+    loop {
+        let guard = lock(&dir)?;
+        guard.try_lock_shared().context("Update in progress")?;
+        let current = state(&dir)?.current;
+        let path = match current {
+            Some(n) => validate(&dir, n)?,
+            None => std::env::current_exe()?,
+        };
+        let mut child = Command::new(path)
+            .arg("--home")
+            .arg(home)
+            .args(&args)
+            .env("MUSTER_MANAGED", "1")
+            .spawn()?;
+        if !service {
+            return Ok(child.wait()?.code().unwrap_or(1));
+        }
+        // The service installs releases itself, so it must not be held under the lock.
+        drop(guard);
+        let started = Instant::now();
+        let code = loop {
+            if let Some(status) = child.try_wait()? {
+                break status.code().unwrap_or(1);
+            }
+            // A release that cannot reach the workspace shortly after installation is undone.
+            if fresh && started.elapsed() > Duration::from_secs(45) && confirmed(&dir) != current {
+                let _ = child.kill();
+                let _ = child.wait();
+                break 1;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        };
+        if fresh && confirmed(&dir) != current {
+            let guard = lock(&dir)?;
+            guard.try_lock().context("Managed CLI is busy")?;
+            let mut s = state(&dir)?;
+            eprintln!(
+                "Release {current:?} did not come up; returning to {:?}",
+                s.previous
+            );
+            s.current = s.previous.take();
+            store(&dir, "state.json", &s)?;
+            fresh = false;
+            continue;
+        }
+        if code != super::daemon::RESTART {
+            return Ok(code);
+        }
+        fresh = true;
+    }
+}
+
+fn confirmed(dir: &Path) -> Option<u64> {
+    serde_json::from_slice(&read_small(&dir.join("confirmed.json"), 64).ok()?).ok()?
+}
+
+/// Called by the service once it is linked: the running release is known to work.
+pub fn confirm(home: &Path) {
+    let dir = home.join("releases");
+    if std::env::var_os("MUSTER_MANAGED").is_some()
+        && let Ok(s) = state(&dir)
+        && s.current.is_some()
+        && confirmed(&dir) != s.current
+    {
+        let _ = store(&dir, "confirmed.json", s.current);
+    }
+}
+
+/// Install the release the workspace pointed this machine at. `Ok(true)` means the
+/// caller should exit so that the supervisor starts the new program.
+pub async fn install(home: &Path, api: &Api, offer: &Value) -> Result<bool> {
+    let dir = home.join("releases");
+    private_dir(&dir)?;
+    ensure!(
+        dir.join("release.pub").try_exists()?,
+        "No publisher key is pinned on this machine; run `muster update trust <key>` once"
+    );
+    let sequence = offer["sequence"]
+        .as_u64()
+        .context("Malformed update notice")?;
+    ensure!(
+        offer["platform"] == muster::platform().as_str() && offer["artifact"] == "cli",
+        "Update notice is for another platform"
+    );
+    let source = format!("updates/{}/cli/{sequence}", muster::platform());
+    let done = apply(home, &dir, &api.http, &source, Some(api)).await?;
+    Ok(done["changed"] == true)
 }

@@ -35,6 +35,9 @@ enum Action {
         os: String,
         #[arg(long)]
         arch: String,
+        /// `cli` (default) or `desktop`; machines refuse a bundle of the other kind.
+        #[arg(long, default_value = "cli", value_parser = ["cli", "desktop"])]
+        artifact: String,
     },
 }
 fn main() -> Result<()> {
@@ -60,6 +63,7 @@ fn main() -> Result<()> {
             version,
             os,
             arch,
+            artifact,
         } => {
             ensure!(
                 !output.exists() && sequence > 0,
@@ -83,6 +87,11 @@ fn main() -> Result<()> {
                 arch,
                 size,
                 sha256: file_digest(&payload)?,
+                artifact: if artifact == "cli" {
+                    String::new()
+                } else {
+                    artifact
+                },
             })?;
             new_file(&stage.path().join("release.json"), &bytes)?;
             new_file(

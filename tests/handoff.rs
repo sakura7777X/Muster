@@ -1,134 +1,10 @@
-use std::{
-    fs,
-    io::Write,
-    net::{TcpListener, TcpStream},
-    path::PathBuf,
-    process::{Child, Command, Output, Stdio},
-    thread,
-    time::Duration,
-};
+mod common;
+use std::{fs, io::Write, process::Stdio};
 
+use common::*;
 use muster::{Identity, desktop_input};
 use reqwest::{Client, redirect::Policy};
 use serde_json::Value;
-
-const SERVER: &str = env!("CARGO_BIN_EXE_muster-server");
-const CLI: &str = env!("CARGO_BIN_EXE_muster");
-
-struct Site {
-    root: tempfile::TempDir,
-    data: PathBuf,
-    port: u16,
-    child: Option<Child>,
-}
-
-fn success(out: Output) -> String {
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap().trim().into()
-}
-
-impl Site {
-    fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let data = root.path().join("data");
-        fs::create_dir(root.path().join("web")).unwrap();
-        fs::write(root.path().join("web/index.html"), "test").unwrap();
-        let port = TcpListener::bind(("127.0.0.1", 0))
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        Self {
-            root,
-            data,
-            port,
-            child: None,
-        }
-    }
-    fn url(&self) -> String {
-        format!("http://localhost:{}", self.port)
-    }
-    fn server(&self) -> Command {
-        let mut c = Command::new(SERVER);
-        c.current_dir(self.root.path())
-            .arg("--data")
-            .arg(&self.data);
-        c
-    }
-    fn admin(&self, args: &[&str]) -> String {
-        success(self.server().args(args).output().unwrap())
-    }
-    fn start(&mut self) {
-        self.start_config(false);
-    }
-    fn start_config(&mut self, proxy: bool) {
-        self.child = Some(
-            self.server()
-                .args([
-                    "serve",
-                    "--web",
-                    "web",
-                    "--port",
-                    &self.port.to_string(),
-                    "--origin",
-                    &self.url(),
-                    "--storage-mib",
-                    "1",
-                ])
-                .args(proxy.then_some("--proxy-client-ip"))
-                .spawn()
-                .unwrap(),
-        );
-        for _ in 0..100 {
-            if TcpStream::connect(("127.0.0.1", self.port)).is_ok() {
-                return;
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
-        panic!("Server failed to start");
-    }
-    fn stop(&mut self) {
-        if let Some(mut c) = self.child.take() {
-            let _ = c.kill();
-            c.wait().unwrap();
-        }
-    }
-    fn cli(&self, home: &str) -> Command {
-        let mut c = Command::new(CLI);
-        c.current_dir(self.root.path())
-            .args(["--json", "--home", home])
-            .env("NO_PROXY", "localhost");
-        c
-    }
-    fn run(&self, home: &str, args: &[&str]) -> Value {
-        let text = success(self.cli(home).args(args).output().unwrap());
-        serde_json::from_str(&text).unwrap()
-    }
-    fn reject(&self, home: &str, args: &[&str], reason: &str) {
-        let out = self.cli(home).args(args).output().unwrap();
-        let err = String::from_utf8_lossy(&out.stderr);
-        assert!(!out.status.success() && err.contains(reason), "{err}");
-    }
-    fn enroll(&self, home: &str, code: &str) -> Output {
-        let mut child = self
-            .cli(home)
-            .args(["enroll", "--server", &self.url(), "--label", home])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        writeln!(child.stdin.take().unwrap(), "{code}").unwrap();
-        child.wait_with_output().unwrap()
-    }
-    fn add(&self, member: &str) {
-        success(self.enroll(member, &self.admin(&["add", member])));
-    }
-}
 
 #[tokio::test]
 async fn bound_cookie_is_not_an_unlocked_session() {
@@ -184,7 +60,17 @@ async fn bound_cookie_is_not_an_unlocked_session() {
     for _ in 0..5 {
         assert_eq!(unlock(wrong).send().await.unwrap().status(), 401);
     }
-    assert_eq!(unlock(&pin).send().await.unwrap().status(), 429);
+    assert_eq!(unlock(&pin).send().await.unwrap().status(), 403);
+    // The address stays closed after the counting window: only an administrator reopens it.
+    db.execute("UPDATE login_limits SET expires=0", []).unwrap();
+    assert_eq!(unlock(&pin).send().await.unwrap().status(), 403);
+    assert_eq!(
+        db.query_row("SELECT bound_ip FROM devices WHERE kind='web'", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .unwrap(),
+        "192.0.2.9"
+    );
     site.admin(&["unban", "--ip", "192.0.2.2"]);
     assert_eq!(
         unlock(&pin)
@@ -194,7 +80,7 @@ async fn bound_cookie_is_not_an_unlocked_session() {
             .json::<Value>()
             .await
             .unwrap()["error"],
-        "login_limited"
+        "banned"
     );
     site.admin(&["unban", "--ip", "192.0.2.9"]);
     assert_eq!(
@@ -246,7 +132,7 @@ fn v2_migration_keeps_ids_and_does_not_modify_old_snapshots() {
         migrated
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        6
+        7
     );
     assert_eq!(
         migrated
@@ -285,11 +171,6 @@ fn v2_migration_keeps_ids_and_does_not_modify_old_snapshots() {
             .unwrap(),
         1
     );
-}
-impl Drop for Site {
-    fn drop(&mut self) {
-        self.stop()
-    }
 }
 
 #[tokio::test]
