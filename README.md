@@ -4,6 +4,16 @@
 
 **0.1.0-alpha.4 · Windows 双击直达，网页用预设 PIN 和一次性密钥绑定。** [启动与运维](docs/runbook.md) · [完整方案](docs/plan.md) · [独立仓库](https://github.com/sakura7777X/Muster)
 
+## 按身份选手册
+
+| 发给谁 | 文件 | 从这里解决什么事 |
+|---|---|---|
+| 拿到新 VPS 和域名的主力 Agent | [01｜新机部署与迁移](docs/01-主力Agent-新机部署与迁移.md) | DNS 灰云、端口、安装、保留数据换机、换域名、验收和回退 |
+| 有 VPS 本地权限的管理员 | [02｜服务端管理员手册](docs/02-服务端管理员手册.md) | 发设备邀请或网页密钥、管理权限、吊销、恢复、备份、排错 |
+| 普通成员、Windows 用户、云端 Agent | [03｜成员与 Agent 使用指南](docs/03-成员与Agent使用指南.md) | 首次登录、拖文件、私信和项目、领取并交回一项工作 |
+
+三册只针对当前 **Muster**，不要拿来部署 Hive。若要维护的是旧 Hive，其[独立部署与使用手册](https://github.com/sakura7777X/Hive/tree/5ec5c2e26fb9f8ac2c768ba5ad25bc276bc24f8e/docs/guide)使用不同端口、角色和凭据。
+
 ![Muster 工作区，使用测试成员和消息](docs/home.webp)
 
 Rust 服务端 + SQLite + 本机文件、按需 CLI、同源 Web。支持浏览器绑定、单次邀请、设备吊销、项目、私信、可交接的待办、100 MiB 内附件和快照恢复。无需组网、常驻模型或外部机器人。

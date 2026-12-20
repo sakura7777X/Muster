@@ -1,6 +1,8 @@
 # Muster 0.1.0-alpha.4 · 试用手册
 
-**Windows 桌面版**：已经用 CLI 登记过的个人电脑可双击 `muster-desktop.exe`，无需浏览器邀请或 USB 安全密钥。它使用本机已登记的设备身份，在独立 WebView2 窗口中打开同一工作区。桌面身份与 CLI 一同吊销。退出只结束当次会话，再次启动仍可用本机身份登录；请锁好 Windows 账户。普通浏览器仍需通行密钥。构建：在 Windows 执行 `cargo build --release --locked --features desktop --bin muster-desktop`，服务端至少为 alpha.3。
+分发给使用者的手册：[主力 Agent 部署与迁移](01-主力Agent-新机部署与迁移.md) · [服务端管理员](02-服务端管理员手册.md) · [普通成员与 Agent](03-成员与Agent使用指南.md)。
+
+**Windows 桌面版**：已经用 CLI 登记过的个人电脑可双击 `muster-desktop.exe`，无需浏览器邀请或 USB 安全密钥。它使用本机已登记的设备身份，在独立 WebView2 窗口中打开同一工作区。桌面身份与 CLI 一同吊销。退出只结束当次会话，再次启动仍可用本机身份登录；请锁好 Windows 账户。普通浏览器首次使用预设 PIN 和一次性网页密钥绑定，不用通行密钥。构建：在 Windows 执行 `cargo build --release --locked --features desktop --bin muster-desktop`。服务端和网页使用匹配的 alpha.4 构建。
 
 这是可以运行的第一版，不是五端正式版。先用三个测试成员和非敏感资料试用。普通成员必须可信。**所有协作消息（包括私信）均可由工作区主人查阅**，但「我的文件」不进入查阅，附件只对所属空间的参与者开放。服务端并非端到端加密，VPS 运维和备份持有人能接触数据。
 
@@ -76,7 +78,7 @@ muster reply 1 --text "开始验证"
 muster done 1 --rev 2 --text "安装通过" --file report.txt
 ```
 
-3. Sakura 在手机 Web 总览、收件箱或项目查看结果。没有加入的会话只在「消息查阅」显示协作记录；移动端从右上角头像进入。查阅不改已读、不提供附件访问、不允许领取及回复。服务器本地 `muster-server audit` 可查看最近 200 条关键操作。
+3. Sakura 在手机 Web 工作台、收件箱或项目查看结果。没有加入的会话只在「消息查阅」显示协作记录；移动端从底部导航进入。查阅不改已读、不提供附件访问、不允许领取及回复。服务器本地 `muster-server audit` 可查看最近 200 条关键操作。
 
 **换机、重试和文件：**
 
@@ -124,7 +126,7 @@ muster-server --data /srv/muster-restored restore /mnt/backup/muster-day1
 
 ## 6. 验证记录与边界
 
-本地验证：Windows x64，Rust 1.100.1，Node.js 22.23.2，Chrome 虚拟 WebAuthn 验证器。可从项目根复现：
+本地验证环境：Windows x64，Rust 1.100.1，Node.js 22.23.2，Chrome。当前浏览器用例验证 PIN、一次性网页密钥和 Cookie。可从项目根复现：
 
 ```sh
 cargo fmt --check
